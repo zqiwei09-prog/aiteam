@@ -37,57 +37,5 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/zqiwei09-prog/aiteam.git"
-  },
-  "build": {
-    "appId": "io.github.zqiwei09-prog.aiteam",
-    "productName": "AIteam",
-    "copyright": "Apache 2.0",
-    "files": [
-      "app",
-      "bin",
-      "src",
-      "public"
-    ],
-    "electronLanguages": [
-      "en"
-    ],
-    "artifactName": "AIteam-${version}-${arch}.${ext}",
-    "mac": {
-      "category": "public.app-category.productivity",
-      "icon": "build/icon.png",
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "arm64",
-            "x64"
-          ]
-        }
-      ],
-      "identity": "-",
-      "hardenedRuntime": false,
-      "extendInfo": {
-        "NSLocalNetworkUsageDescription": "AIteam connects teammates and their agents on your network."
-      }
-    },
-    "dmg": {
-      "title": "AIteam",
-      "window": {
-        "width": 560,
-        "height": 360
-      },
-      "contents": [
-        {
-          "x": 150,
-          "y": 170
-        },
-        {
-          "x": 410,
-          "y": 170,
-          "type": "link",
-          "path": "/Applications"
-        }
-      ]
-    }
   }
 }

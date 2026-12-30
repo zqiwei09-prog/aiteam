@@ -3,3 +3,7 @@ node_modules/
 .DS_Store
 *.log
 dist/
+*.p12
+*.p8
+*.cer
+*.certSigningRequest
