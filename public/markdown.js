@@ -21,9 +21,11 @@ function inline(text) {
 
 const cells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
 
-export function Markdown({ text }) {
+/** `level` is the heading level on the page that the first heading of the text should have. */
+export function Markdown({ text, level = 2, scrolls = false }) {
   const lines = text.replace(/\r/g, '').split('\n');
   const out = [];
+  const top = Math.min(6, ...lines.map((l) => /^(#{1,6})\s/.exec(l)?.[1].length).filter(Boolean));
   let i = 0;
   const take = (test) => { const got = []; while (i < lines.length && test(lines[i])) { got.push(lines[i]); i += 1; } return got; };
   while (i < lines.length) {
@@ -37,7 +39,7 @@ export function Markdown({ text }) {
       continue;
     }
     const heading = /^(#{1,6})\s+(.*)/.exec(line);
-    if (heading) { out.push(html`<h4 class=${`h${heading[1].length}`}>${inline(heading[2])}</h4>`); i += 1; continue; }
+    if (heading) { out.push(html`<h4 class=${`h${heading[1].length}`} aria-level=${level + heading[1].length - top}>${inline(heading[2])}</h4>`); i += 1; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push(html`<hr />`); i += 1; continue; }
     if (line.includes('|') && /^[\s|:-]+$/.test(lines[i + 1] ?? '') && lines[i + 1].includes('-')) {
       const head = cells(line);
@@ -59,5 +61,5 @@ export function Markdown({ text }) {
     const words = take((l) => l.trim() && !/^\s*(```|#{1,6}\s|>|[-*•]\s|\d+[.)]\s)/.test(l));
     if (words.length) out.push(html`<p>${words.flatMap((w, n) => (n ? [html`<br />`, ...inline(w)] : inline(w)))}</p>`); else { out.push(html`<p>${inline(line)}</p>`); i += 1; }
   }
-  return html`<div class="prose">${out}</div>`;
+  return html`<div class="prose" tabindex=${scrolls ? 0 : undefined}>${out}</div>`;
 }

@@ -2,6 +2,8 @@ import { html, useState, useEffect, useRef, native, app, api, act, go, toast, op
   Icon, Button, Field, CopyBox } from './ui.js';
 import { TOOLS, setup } from './tools.js';
 import { GroupDialog } from './chat.js';
+import { FlowDialog, HandoverDialog, StageDialog, StepDialog, TemplateDialog } from './work.js';
+import { requestTitle } from './views.js';
 
 const form = (fn) => (e) => { e.preventDefault(); return fn(Object.fromEntries(new FormData(e.target))); };
 
@@ -36,6 +38,7 @@ function TaskDialog({ id }) {
     <${Field} label="Title"><input name="title" required maxlength="120" autocomplete="off" autofocus value=${b.title} /><//>
     <${Field} label="Goal"><textarea name="goal" required rows="3" maxlength="4000" value=${b.goal} /><//>
     <${Field} label="Done when (optional)" hint="Agents check their work against this."><textarea name="done_when" rows="2" maxlength="2000" placeholder="How will you know it is good?" value=${b.done_when} /><//>
+    <${Field} label="Due (optional)"><input type="date" name="due" value=${b.due ?? ''} /><//>
     <${Field} label="Limits (optional)"><textarea name="constraints" rows="2" maxlength="2000" placeholder="What must not happen?" value=${b.constraints} /><//>
     <${Actions} label="Save changes" /></form>`;
 }
@@ -85,8 +88,8 @@ function ConnectDialog() {
     <footer><${Button} onClick=${closeDialog}>Cancel<//></footer>`;
 }
 
-function ConfirmDialog({ title, text, action, run }) {
-  return html`<h2>${title}</h2><p>${text}</p><footer><${Button} kind="primary risky" onClick=${async () => { await run(); closeDialog(); }}>${action}<//><${Button} onClick=${closeDialog} autofocus>Cancel<//></footer>`;
+function ConfirmDialog({ title, text, action, run, calm }) {
+  return html`<h2>${title}</h2><p>${text}</p><footer><${Button} kind=${calm ? 'primary' : 'primary risky'} onClick=${async () => { await run(); closeDialog(); }}>${action}<//><${Button} onClick=${closeDialog} autofocus>Cancel<//></footer>`;
 }
 
 function StatusDialog() {
@@ -117,8 +120,8 @@ function PaletteDialog() {
   const [find, setFind] = useState('');
   const [at, setAt] = useState(0);
   const all = [
-    { label: 'Team', icon: 'users', run: () => go('team') }, { label: 'Inbox', icon: 'inbox', run: () => go('inbox') },
-    ...requests().filter((x) => isMe(x.for)).map((x) => ({ label: x.action ?? x.text ?? x.summary ?? `Choose: ${x.topic}`, kind: 'Waiting for you', icon: 'clock', run: () => go(`inbox/${x.id}`) })),
+    { label: 'Board', icon: 'square-kanban', run: () => go('board') }, { label: 'Team', icon: 'users', run: () => go('team') }, { label: 'Inbox', icon: 'inbox', run: () => go('inbox') },
+    ...requests().filter((x) => isMe(x.for)).map((x) => ({ label: requestTitle(x), kind: 'Waiting for you', icon: 'clock', run: () => go(`inbox/${x.id}`) })),
     ...app.state.briefs.map((b) => ({ label: b.title, kind: 'Task', icon: b.status === 'done' ? 'circle-check' : 'circle-dot', run: () => go(`task/${b.id}`) })),
     { label: 'New task', icon: 'plus', run: () => go('new') }, { label: 'Invite people', icon: 'user-plus', run: () => openDialog('invite') },
     { label: 'Set your status', icon: 'pencil', run: () => openDialog('status') }, { label: 'Settings', icon: 'settings', run: () => go('settings') },
@@ -136,7 +139,7 @@ function PaletteDialog() {
     ${!hits.length && html`<p class="soft pad">Nothing matches “${find}”.</p>`}`;
 }
 
-const DIALOGS = { invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog, group: GroupDialog };
+const DIALOGS = { invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog, group: GroupDialog, flow: FlowDialog, handover: HandoverDialog, stage: StageDialog, step: StepDialog, template: TemplateDialog };
 
 export function Dialog() {
   const box = useRef();

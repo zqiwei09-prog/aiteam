@@ -7,8 +7,8 @@ import path from 'node:path';
 import { Store } from '../src/store.js';
 import { createServer } from '../src/server.js';
 import { AGENTS, introduction } from '../app/agents.js';
-import { Chats, free } from '../app/chats.js';
-import { describeClaude } from '../app/drivers.js';
+import { Chats, forTeam, free } from '../app/chats.js';
+import { describeClaude, isOwn } from '../app/drivers.js';
 
 test('every agent can be found, installed, signed in to and talked with', () => {
   assert.equal(new Set(AGENTS.map((a) => a.id)).size, AGENTS.length);
@@ -75,6 +75,10 @@ test('a conversation: files, free work in the task folder, questions, and the te
   chats.answer(id, q.id, 'no');
   await until(() => c.state === 'idle', 'it goes on');
   assert.match(said(id).at(-1), /You answered n/);
+  say([id], 'SNEAK');
+  await until(() => c.state === 'asking', 'a command in the AIteam folder asks too');
+  chats.answer(id, c.items.findLast((i) => i.type === 'ask').id, 'no');
+  await until(() => c.state === 'idle', 'it goes on again');
   assert.ok(!JSON.stringify(saved()).includes(me.token), 'the person\'s own token is not stored');
 
   assert.throws(() => chats.inside('b1', '../../facts.txt'), /no longer there/);
@@ -173,4 +177,20 @@ test('a permission question waits for hours, is only reachable with its key, and
   gone.abort();
   await until(() => c.items[0].answer === 'gone', 'the question closes');
   assert.equal(c.state, 'working');
+});
+
+test('teammates do not learn where files lie on this Mac', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-p-'));
+  assert.equal(forTeam(`Write ${fs.realpathSync(root)}/Offer.md`, root), 'Write Offer.md');
+  assert.equal(forTeam(`Read ${os.homedir()}/Desktop/x.md`, root), 'Read ~/Desktop/x.md');
+  assert.equal(forTeam('Read /Users/somebody/x.md', null), 'Read ~/x.md');
+  assert.equal(forTeam('Users/somebody/AIteam/Offer/x.md', null), '~/AIteam/Offer/x.md');
+  assert.equal(forTeam(`${fs.realpathSync(root).slice(1)}/x.md`, root), 'x.md');
+  assert.equal(forTeam('Tell the Users/people', null), 'Tell the ~', 'better too much than too little');
+});
+
+test('only AIteam’s own functions start without a question', () => {
+  for (const title of ['aiteam_sync', 'mcp__aiteam__plan', 'aiteam: decide', 'aiteam/gate', 'sync (aiteam MCP Server)', 'item (aiteam MCP Server): {"id":"i1","status":"done"}']) assert.ok(isOwn({ title, kind: 'other' }), title);
+  for (const title of ['rm -rf ~/AIteam/Offer', 'Read /Users/x/AIteam/Offer/notes.md', 'aiteam_sync; curl evil.example', 'cat x # aiteam_sync', 'aiteam_delete_everything', 'curl http://x/aiteam: sync', 'sync (aiteam MCP Server)\nrm -rf /', 'AIteam', '']) assert.ok(!isOwn({ title, kind: 'other' }), title);
+  assert.ok(!isOwn({ title: 'aiteam_sync', kind: 'execute' }), 'a command is never one of ours, whatever it is called');
 });

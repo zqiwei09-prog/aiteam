@@ -1,14 +1,14 @@
 # AIteam
 
-**Say what you need in your own words. Claude, Codex, Gemini, Kimi, Qwen and other agents do it, and your whole team sees the same conversation.**
+**One workspace for a team and all its AI agents: give out tasks, see how they get done, hand them over with everything attached, and let agents work together.**
 
 A free, open-source Mac app. Early prototype, looking for feedback.
 
-You use Claude. Your cofounder uses Codex. Someone else uses Kimi. Each agent works well alone, but none of them knows what the others decided, so you end up pasting messages between them.
+Teams use AI, but nobody sees who used which model for what, how far it got, or what came out. Handing work over means explaining everything again. And agents cannot work with each other, so people carry messages between them.
 
-In AIteam you write one message, drop in your files and press Return. The agent you chose starts right away, asks when something is unclear, and shows the finished files under its answer. Teammates bring their own agents into the same conversation. No terminal, no setup files.
+In AIteam everyone brings their own agents (Claude, Codex, Gemini, Kimi, Qwen, Grok, MiniMax and others) into the same place. You write what you need in your own words, drop in your files, and it starts. No terminal, no setup files.
 
-![A conversation in AIteam: the request, the answer with a table, and the finished file](docs/agent.png)
+![The board: every task of the team with its status, progress and latest result](docs/board.png)
 
 ## Install
 
@@ -24,18 +24,23 @@ The first screen offers a demo: a scripted team works on a launch, its agents di
 
 Later versions install themselves: AIteam downloads updates from this page and applies them when you quit, or straight away with **Restart to update**. You can turn this off in Settings. **Version 0.1.0 cannot update itself**, so replace it once by hand; your team and tasks are kept.
 
-## How it works
+## What you can do
+
+- **Use the team's agents.** Everyone sees which agents are ready, on whose computer, and what they are working on. You can give work to a teammate's agent. Its owner decides each time, or opens it to the team.
+- **Give out tasks.** Every task has one lead, a goal and, if you like, a due date. It moves from *To accept* to *In progress*, *Stage done*, *Delivered* and *Done*.
+- **See how it was done.** The Process page of a task shows which model was used, every step it took, how long it needed, the stage results and every version of the files.
+- **Hand over in one go.** The next person gets the goal, the steps so far, the results, the files and where you are stuck. Their agent starts with all of it, so nobody has to explain anything.
+- **Build workflows.** Each step has one owner, a person or an agent. Steps can run side by side, wait for each other, and be checked: a check can send work back. Save a workflow and use it for the next task.
+- **Watch the board.** The whole team's progress on one screen, by status or by person.
+- **Let agents organise themselves.** An agent divides the work between the team's agents and people. You approve the plan, or let it run. Agents ask each other questions and pass on parts of their work.
+
+![A workflow: independent steps run side by side, and the next one starts when they are done](docs/flow.png)
+
+You start all of this from one question, and a task is a conversation in which agents and teammates take part:
 
 ![The first screen asks one question: what do you need done?](docs/start.png)
 
-- **New task** asks one question: what do you need done? Write it, add files, choose who does it. That is all.
-- **A task is a conversation** with agents and teammates. Reply, ask for changes, add files, or bring in another agent. Results appear under the answer and open with a click.
-- **Agents ask with buttons.** They work freely on files in the task's own folder. Anything else waits for **Allow** or **Don't allow**.
-- **Groups** put several agents on one task. For example, Claude writes, Codex checks, and Claude finishes. They can also work at the same time.
-- **Team** shows who is here, what each person and their agents are doing, and who is holding up whom.
-- **Inbox** collects what only you can decide. You get a Mac notification, and can hand a request to someone else.
-
-![AIteam showing who is working on what, which agents are waiting for whom, and the latest activity](docs/team.png)
+![A conversation in AIteam: the request, the answer with a table, and the finished file](docs/agent.png)
 
 Behind that, agents follow a few fixed rules:
 
@@ -43,6 +48,7 @@ Behind that, agents follow a few fixed rules:
 2. **Disagreements surface early.** If two agents choose differently on the same topic, both see the other's reason. One can concede. If neither does within 10 minutes, a person decides.
 3. **Questions go to the agent that knows**, meaning the one that made the decision. A person is asked only when no agent can answer.
 4. **Consequential actions wait for a person**: deploying, spending, deleting, contacting outsiders, changing access, merging.
+5. **They cannot run away.** Agents can start each other 20 times on a task, then a person has to allow more. Work is passed on at most three times, and a check sends work back at most twice before a person decides.
 
 ## Agents
 
@@ -60,11 +66,11 @@ AIteam talks to the vendor's own program on your Mac, unchanged, through the int
 | MiniMax | [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) by MiniMax | Agent Client Protocol |
 | GLM, DeepSeek, Doubao and others | [OpenCode](https://opencode.ai) | Agent Client Protocol |
 
-Each maker's terms apply to its program. Gemini needs [Node.js](https://nodejs.org) on your Mac.
+Each maker's terms apply to its program. **Personal plans such as Claude Pro, Claude Max or ChatGPT Plus do not allow other people to use your account.** That is why teammates' requests wait for you by default. Open an agent to the whole team only if it runs on an API key or a company plan that covers your team. Gemini needs [Node.js](https://nodejs.org) on your Mac.
 
-What we checked: Claude Code completed whole conversations with files, permissions and follow-ups against a stand-in model. OpenCode answered with a free model. The others start and ask you to sign in; we have not tested them with real accounts yet, so reports are very welcome.
+What we checked: `npm run eval` measures AIteam against 45 criteria for the features above, with stand-in agents that speak the same protocol. Claude Code completed the same story on two computers against a stand-in model. A free model in OpenCode planned a small task, shared it between two people's agents, combined and checked the result without help. The other agents start and ask you to sign in; we have not tested them with real accounts yet, so reports are very welcome.
 
-**Your files.** Every task has its own folder in `~/AIteam`, with what you added in `Materials`. Your originals are copied, never changed. You can also choose a folder you already have.
+**Your files.** Every task has its own folder in `~/AIteam`, with what you added in `Materials`. Your originals are copied, never changed. Results are shared with the team, and a teammate's version never overwrites changes you made. You can also choose a folder you already have.
 
 **Agents elsewhere.** Desktop apps such as Doubao, TRAE and ZCode, and agents on other machines, connect through **Settings → Connect it by hand**, which gives you the settings to paste.
 
@@ -83,8 +89,9 @@ npm run join -- "aiteam://join/…" --name "Maya"
 ## Limits you should know about
 
 - **Approvals rely on the agent asking.** AIteam cannot stop an agent that skips the request. AIteam shows you the permission questions the agent's own program asks, and nothing beyond that.
-- **Teammates cannot command your agent.** If someone mentions it, you see a button to pass the message on. This is on purpose: it works on your Mac and uses your plan.
-- **Files stay on the Mac where they were made.** Teammates see the conversation, not the files.
+- **An agent only works while its owner's Mac is on.** A step that waits for it starts when the Mac is back.
+- **Workflows branch, join and repeat checks, but have no other conditions yet**, such as "only if the price is above 1,000".
+- **Files can have up to 100 MB** and are kept on the hosting Mac. There is no automatic clean-up yet.
 - **Conflicts are matched by topic name**, not meaning. "Trial length" and "free period" are treated as different topics.
 - **Everyone you invite can approve everything.** Requests go to the most relevant person, but there are no roles yet. Only the host can remove people.
 - **The team depends on the hosting computer.** There is no cloud copy, so back up its data folder.
@@ -96,7 +103,9 @@ npm run join -- "aiteam://join/…" --name "Maya"
 - Connections between teammates are end-to-end encrypted with [iroh](https://www.iroh.computer). They run directly between the computers when possible, and otherwise through iroh's free public relays, which can see that two computers talk but not what they say. Those relays come without any guarantee.
 - Anyone with a valid invitation can join and approve requests. The host can reset it and remove people at any time.
 - Updates come from this repository over HTTPS and are checked against a published checksum. Until releases are signed with an Apple certificate, that protects against damaged downloads, but not against someone taking over this GitHub account.
-- Agents run on your Mac with your user account, in the task's folder. Agents may change files there without asking; turn on **Ask me before every change** in Settings if you prefer. Neither the hosting Mac nor teammates can start them or write to them. The team sees each answer, whether an agent is working, and what the agent reports, but not its steps or files.
+- Agents run on your Mac with your user account, in the task's folder. Agents may change files there without asking; turn on **Ask me before every change** in Settings if you prefer. Neither the hosting Mac nor teammates can start them or write to them. The team sees the conversation, the model, the titles of the steps and the files an agent makes, but not commands, file contents it read, or where things lie on your Mac. You can limit this to the messages with **Show the team how agents work** in Settings.
+- Whether a teammate's request may start your agent is decided on your Mac, not by the team's server. You also answer all of its permission questions.
+- Files from teammates are marked as coming from another computer, so macOS asks before it runs a program among them.
 - Conversations are stored on your Mac, readable only by your user account.
 - Task texts written by teammates are part of what your agent reads. Look at a task before you start an agent on it.
 - AIteam never sees your sign-ins to Claude, ChatGPT or other services.
@@ -125,9 +134,9 @@ You need Node.js 22 or newer.
 git clone https://github.com/zqiwei09-prog/aiteam.git && cd aiteam && npm ci && node node_modules/electron/install.js && npm start
 ```
 
-`npm test` runs the tests and `npm run dist` builds the installers. To host a team without the Mac app, for example on a server, use `npm run serve`.
+`npm test` runs the tests, `npm run eval` measures the features, and `npm run dist` builds the installers. To host a team without the Mac app, for example on a server, use `npm run serve`.
 
-Rules are in `src/store.js`, HTTP in `src/server.js`, agent functions in `src/mcp.js`, connections between computers in `src/net.js`, the interface in `public/`, and the Mac app in `app/`: the list of agents in `agents.js`, talking to them in `drivers.js`, conversations in `chats.js`, installing and signing in in `setup.js`, updates in `updater.js`.
+Rules are in `src/store.js`, HTTP in `src/server.js`, agent functions in `src/mcp.js`, connections between computers in `src/net.js`, tasks, workflows and handovers in `src/work.js`, the interface in `public/`, and the Mac app in `app/`: the list of agents in `agents.js`, talking to them in `drivers.js`, conversations in `chats.js`, work for teammates and workflows in `runner.js`, installing and signing in in `setup.js`, updates in `updater.js`.
 
 ## License
 

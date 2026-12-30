@@ -6,7 +6,7 @@ export { html, useState, useEffect, useRef };
 export const native = window.aiteam ?? null; // present only inside the Mac app
 
 /** Everything the screens read. `state` comes from the team's server; the rest belongs to this window. */
-export const app = { state: null, online: true, route: { view: 'team' }, dialog: null, toast: null, update: null, teams: [], agents: null, chats: [], jobs: {}, groups: [], skew: 0, redraw() {} };
+export const app = { state: null, online: true, route: { view: 'team' }, dialog: null, toast: null, update: null, teams: [], agents: null, chats: [], jobs: {}, groups: [], remotes: {}, pickNext: null, skew: 0, redraw() {} };
 
 let token = localStorage.getItem('aiteam-token');
 export const getToken = () => token;
@@ -44,19 +44,23 @@ export const closeDialog = () => { app.dialog = null; app.redraw(); };
 
 // ---- looking things up -----------------------------------------------------
 
-export const isAgent = (id) => /^a\d+$/.test(id ?? '');
-export const fullName = (id) => app.state.names[id] ?? 'AIteam';
+/** An agent on a task ("a3"), or one of the pool that can be started ("m2/claude"). */
+export const isAgent = (id) => /^a\d+$|\//.test(id ?? '');
+export const worker = (id) => app.state.workers.find((w) => w.id === id);
+export const fullName = (id) => worker(id)?.name ?? app.state.names[id] ?? (String(id).includes('/') ? `${app.state.names[id.split('/')[0]] ?? 'Someone'}’s ${id.split('/')[1]}` : 'AIteam');
 /** Your own agents go by their short name; everyone else's say whose they are. */
 export const nameOf = (id) => (isAgent(id) && agent(id)?.owner === app.state.me ? fullName(id).replace(/^\S+’s /, '') : fullName(id));
 export const isMe = (id) => id === app.state.me;
 export const you = (id) => (isMe(id) ? 'you' : nameOf(id));
 export const You = (id) => (isMe(id) ? 'You' : nameOf(id));
 export const member = (id) => app.state.members.find((m) => m.id === id);
-export const agent = (id) => app.state.agents.find((a) => a.id === id);
+export const agent = (id) => { const w = worker(id); return w ? { id, name: w.name, owner: w.member, now: { state: w.ready ? 'idle' : 'new' } } : app.state.agents.find((a) => a.id === id); };
+/** Agents this person may start, their own first. */
+export const startable = () => app.state.workers.filter((w) => w.ready && (isMe(w.member) || w.share !== 'me')).sort((a, b) => isMe(b.member) - isMe(a.member));
 export const task = (id) => app.state.briefs.find((b) => b.id === id);
 export const decision = (id) => app.state.decisions.find((d) => d.id === id);
 export const REQUESTS = { g: 'gates', q: 'questions', c: 'conflicts', r: 'deliveries' };
-export const request = (id) => (id?.startsWith('p:') ? asks().find((x) => x.id === id) : app.state[REQUESTS[id?.[0]]]?.find((x) => x.id === id));
+export const request = (id) => app.state[REQUESTS[id?.[0]]]?.find((x) => x.id === id) ?? (id && requests().find((x) => x.id === id));
 /** What agents on this Mac want permission for. Only this window knows about it, and only this window can answer. */
 export const asks = () => chatsOf().flatMap((c) => c.items.filter((i) => i.type === 'ask' && !i.answer).map((i) => ({ id: `p:${c.id}:${i.id}`, at: i.at + app.skew, by: c.agent, for: app.state.me, brief: c.task, status: 'open', title: i.title, chat: c, item: i })));
 /** The agents on this Mac that take part in a task, for the team on screen. */
@@ -69,7 +73,14 @@ export const tasksOpen = () => app.state.briefs.filter((b) => b.status !== 'done
 export function requests() {
   const s = app.state;
   const open = (list, test = () => true) => list.filter((x) => x.status === 'open' && test(x));
-  return [...open(s.gates), ...open(s.questions, (q) => q.reachedHuman), ...open(s.conflicts, (c) => c.reachedHuman), ...open(s.deliveries), ...asks()].sort((a, b) => a.at - b.at);
+  const lead = (b) => task(b)?.lead;
+  const live = (b) => task(b) && task(b).status !== 'done';
+  return [...open(s.handovers).map((h) => ({ ...h, by: h.from, for: h.to })),
+    ...s.jobs.filter((j) => j.needsOk).map((j) => ({ ...j, for: j.to, status: 'open' })),
+    ...s.items.filter((i) => i.ready && !isAgent(i.owner) && live(i.brief)).map((i) => ({ ...i, by: task(i.brief).starter ?? lead(i.brief), for: i.owner ?? lead(i.brief), status: 'open', at: Math.max(task(i.brief).flowAt ?? i.at, ...(i.after ?? []).map((a) => s.items.find((x) => x.id === a)?.finished ?? 0)) })),
+    ...s.items.filter((i) => i.status === 'blocked' && live(i.brief)).map((i) => ({ ...i, step: i.id, id: `k:${i.id}`, by: i.owner ?? lead(i.brief), for: lead(i.brief), status: 'open', at: i.problemAt })),
+    ...s.briefs.filter((b) => live(b.id) && ((b.flow === 'draft' && b.planner) || (b.flow === 'paused' && b.reason === 'limit'))).map((b) => ({ id: `${b.flow === 'draft' ? 'f' : 'l'}:${b.id}`, brief: b.id, by: b.planner ?? b.lead, for: b.lead, status: 'open', at: b.flowAt })),
+    ...open(s.gates), ...open(s.questions, (q) => q.reachedHuman), ...open(s.conflicts, (c) => c.reachedHuman), ...open(s.deliveries), ...asks()].sort((a, b) => a.at - b.at);
 }
 export const mine = () => requests().filter((x) => isMe(x.for));
 
@@ -92,7 +103,12 @@ export const KINDS = {
   deploy: ['Deploy', 'rocket'], spend: ['Spend money', 'credit-card'], delete: ['Delete data', 'trash-2'], send: ['Contact people outside', 'mail'],
   access: ['Change access', 'key-round'], merge: ['Merge code', 'git-merge'], other: ['Something else', 'shield'],
 };
-export const TASK_STATUS = { open: 'In progress', review: 'Ready for review', done: 'Done' };
+export const TASK_STATUS = { assigned: 'To accept', open: 'In progress', stage: 'Stage done', review: 'Delivered', done: 'Done' };
+export const day = (s) => new Date(`${s}T12:00`).toLocaleDateString('en', { month: 'short', day: 'numeric' });
+export const late = (b) => b.due && b.status !== 'done' && b.due < new Date().toLocaleDateString('sv');
+/** The newest version of every file on a task. */
+export const outputsOf = (id) => app.state.outputs.filter((o) => o.brief === id && !o.replacedBy);
+export const stepsOf = (id) => app.state.items.filter((i) => i.brief === id);
 
 /** Keeps a fault in one part from freezing the whole window. */
 export function Guard({ children }) {
@@ -115,9 +131,9 @@ const initials = (name, bot) => {
 export function Avatar({ id, size = 28, presence = true }) {
   const bot = isAgent(id);
   const m = !bot && member(id);
-  const state = bot ? agent(id)?.now.state : m?.presence;
-  return html`<span class="avatar ${bot ? 'bot' : ''} tint${Number((bot ? agent(id)?.owner ?? id : id)?.slice(1) || 0) % 8}" style=${{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
-    ${initials(nameOf(id), bot)}${presence && state && html`<i class="dot ${state}" />`}
+  const state = bot ? !String(id).includes('/') && agent(id)?.now.state : m?.presence;
+  return html`<span class="avatar ${bot ? 'bot' : ''} tint${Number((bot ? agent(id)?.owner ?? id : id)?.slice(1) || 0) % 8}" style=${{ width: size, height: size, fontSize: Math.round(size * 0.42) }} data-letters=${initials(nameOf(id), bot)} aria-hidden="true">
+    ${presence && state && html`<i class="dot ${state}" />`}
   </span>`;
 }
 
@@ -187,7 +203,7 @@ export function PersonMenu({ value, onPick, label, agents = false, none, align, 
   return html`<${Menu} label=${label} align=${align} trigger=${children}>
     ${none && html`<${MenuItem} icon="circle" onClick=${() => onPick(null)}>${none}<//>`}
     ${app.state.members.map((m) => Row(m.id))}
-    ${agents && app.state.agents.length > 0 && html`<hr />${app.state.agents.map((a) => Row(a.id))}`}
+    ${agents && html`<hr />${[...startable(), ...app.state.agents.filter((a) => !app.state.workers.some((w) => w.member === a.owner && w.product === a.client))].map((a) => Row(a.id))}`}
   <//>`;
 }
 

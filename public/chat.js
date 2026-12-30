@@ -1,7 +1,8 @@
 // The heart of the app: say what you need, and talk with agents and teammates about it.
-import { html, useState, useEffect, useRef, native, app, act, go, toast, openDialog, closeDialog, isAgent, isMe, nameOf, fullName, You, task, chatsOf, toolOf, ago,
+import { html, useState, useEffect, useRef, native, app, act, go, toast, openDialog, closeDialog, isAgent, isMe, nameOf, fullName, You, agent, task, worker, startable, chatsOf, toolOf, outputsOf, ago,
   Icon, Avatar, Button, IconButton, Field, Menu, MenuItem } from './ui.js';
 import { Markdown } from './markdown.js';
+import { Chip, fileIcon, look } from './work.js';
 
 const remembered = (key, fallback) => { try { return JSON.parse(localStorage.getItem(`aiteam-${key}`)) ?? fallback; } catch { return fallback; } };
 const remember = (key, value) => localStorage.setItem(`aiteam-${key}`, JSON.stringify(value));
@@ -17,14 +18,23 @@ export function titleFrom(text) {
   return `${/\s/.test(cut) ? cut.replace(/\s+\S*$/, '') : cut}…`;
 }
 
+/** What a planning agent is asked to do before any work starts. */
+const PLAN = 'Before doing any of this yourself, plan it with the team. Use the aiteam "team" tool to see which agents and people there are, then the "plan" tool to divide the work into 2 to 6 steps. Give each step one owner who fits it, clear instructions, and only the earlier steps it really needs, so independent steps run side by side. End with a step of the kind "check", by a different agent if there is one. Then tell the person in two or three sentences how you divided it, and stop. The work itself: ';
+/** Words for the box of a conversation, for when the person gets there. */
+export const draft = (id, text) => { drafts.set(id, { text, files: [] }); };
+const isRemote = (id) => String(id).includes('/');
+/** Your own agents are known by their tool, wherever they were picked. */
+const local = (id) => (isRemote(id) && isMe(id.split('/')[0]) ? id.split('/')[1] : id);
+
 // ---- choosing agents -------------------------------------------------------
 
 /** Who does the work: any number of agents, or a saved group. `value` is { tools, group }. */
 function Who({ value, onChange }) {
   const [more, setMore] = useState(false);
   useEffect(() => { app.pickGroup = (id) => onChange({ group: id, tools: [] }); return () => { app.pickGroup = null; }; });
-  if (!app.agents) return html`<span class="soft">Looking for agents…</span>`;
-  const known = app.agents;
+  if (native && !app.agents) return html`<span class="soft">Looking for agents…</span>`;
+  const known = app.agents ?? [];
+  const theirs = startable().filter((w) => !isMe(w.member));
   const first = known.filter((a) => a.needs !== 'install' || value.tools.includes(a.id) || a.id === 'claude');
   const shown = more ? known : first;
   const nobody = !value.group && !value.tools.length;
@@ -33,9 +43,10 @@ function Who({ value, onChange }) {
   return html`<div class="who-picks" role="group" aria-label="Who does it">
     ${app.groups.map((g) => html`<button type="button" class="pick" key=${g.id} aria-pressed=${value.group === g.id} title=${g.members.map((m) => `${toolOf(m.tool)?.name}: ${m.role}`).join('\n')} onClick=${() => onChange(value.group === g.id ? { group: null, tools: ['claude'] } : { group: g.id, tools: [] })}><${Icon} name="users" size=${14} />${g.name}</button>`)}
     ${shown.map((a) => html`<button type="button" class="pick" key=${a.id} aria-pressed=${!value.group && value.tools.includes(a.id)} title=${`${a.product}, ${a.maker}`} onClick=${() => toggle(a.id)}>${a.name}${a.needs && html`<small>set up</small>`}</button>`)}
+    ${theirs.map((w) => html`<button type="button" class="pick" key=${w.id} aria-pressed=${!value.group && value.tools.includes(w.id)} title=${w.share === 'team' ? 'Starts right away' : `Starts when ${nameOf(w.member)} agrees`} onClick=${() => toggle(w.id)}>${w.name}${w.share !== 'team' && html`<small>asks first</small>`}</button>`)}
     ${app.state.members.length > 1 && html`<button type="button" class="pick" aria-pressed=${nobody} onClick=${() => onChange({ group: null, tools: [] })}>Just my team</button>`}
     ${known.length > first.length && html`<button type="button" class="pick quiet" onClick=${() => setMore(!more)}>${more ? 'Fewer' : `${known.length - first.length} more`}</button>`}
-    <button type="button" class="pick quiet" onClick=${() => openDialog('group')}><${Icon} name="plus" size=${13} />Group</button></div>`;
+    ${native && html`<button type="button" class="pick quiet" onClick=${() => openDialog('group')}><${Icon} name="plus" size=${13} />Group</button>`}</div>`;
 }
 
 const members = (who) => (who.group ? app.groups.find((g) => g.id === who.group)?.members ?? [] : who.tools.map((tool) => ({ tool })));
@@ -113,39 +124,66 @@ function Composer({ id, big, placeholder, onSend, children, people = [], label }
 const IDEAS = [['presentation', 'Turn my material into a sales deck', 'Make a sales presentation of about 10 slides from the material I attached. Audience: '], ['globe', 'Research something and compare', 'Research and compare the options for … and summarize them in one table with a recommendation.'], ['file-text', 'Check and improve a document', 'Read the attached document. Point out mistakes, gaps and unclear parts, then make an improved version.']];
 
 export function NewView() {
-  const [who, setWho] = useState(lastWho);
+  const [who, setWho] = useState(() => { const next = app.pickNext; app.pickNext = null; return next ? { tools: [local(next)], group: null } : lastWho(); });
   const [folder, setFolder] = useState(null);
+  const [to, setTo] = useState(null); // someone else's task
+  const [due, setDue] = useState('');
+  const [plan, setPlan] = useState(null); // null, 'ask' or 'free'
   const choose = (next) => { setWho(next); if (next.group || next.tools.length) remember('who', next); };
   const valid = who.group && !app.groups.some((g) => g.id === who.group) ? { tools: ['claude'], group: null } : who;
   const team = members(valid);
   const start = async (text, files) => {
     const title = titleFrom(text || files[0].name);
-    const out = await act('brief', { title, goal: text || `See the attached files: ${files.map((f) => f.name).join(', ')}` });
+    const goal = text || `See the attached files: ${files.map((f) => f.name).join(', ')}`;
+    const out = await act('brief', { title, goal, due, autonomy: plan ?? 'ask', ...(to && { lead: to }) });
     if (!out) return false;
+    const ids = files.map((f) => f.id);
     if (native) {
       if (folder) await native.usePicked(out.id);
-      if (team.length) begin({ task: out.id, title, text: text || 'Please look at the files I added and tell me what you can do with them.', files, team, relay: app.groups.find((g) => g.id === valid.group)?.relay });
+      if (to && ids.length) await native.addFiles({ task: out.id, title, files: ids }).catch((err) => toast(err.message));
     }
+    if (to) toast(`Sent to ${nameOf(to)}`);
+    else if (team.length) begin({ task: out.id, title, text: text || 'Please look at the files I added and tell me what you can do with them.', files, plan: Boolean(plan), team: plan ? team.slice(0, 1) : team, relay: !plan && app.groups.find((g) => g.id === valid.group)?.relay });
+    else if (native && ids.length) await native.addFiles({ task: out.id, title, files: ids }).catch((err) => toast(err.message));
     go(`task/${out.id}`);
     return true;
   };
-  const names = team.map((m) => toolOf(m.tool)?.name).filter(Boolean);
+  const people = app.state.members.filter((m) => !isMe(m.id));
+  const first = team[0] && (toolOf(team[0].tool)?.name ?? nameOf(team[0].tool));
   return html`<div class="scroll new"><h1>What do you need done?</h1>
-    <${Composer} id="new" big label="Describe what you need" placeholder="Say it in your own words. Drop files here if they help." onSend=${start}>${native && html`<${Menu} up label="Where the files go" trigger=${html`<${Icon} name="folder" size=${15} /><span>${folder ?? 'New folder'}</span>`}>
+    <${Composer} id="new" big label="Describe what you need" placeholder="Say it in your own words. Drop files here if they help." onSend=${start}>${native && html`<${Menu} up label=${`${folder ?? 'New folder'}: where the files go`} trigger=${html`<${Icon} name="folder" size=${15} /><span>${folder ?? 'New folder'}</span>`}>
         <${MenuItem} icon="folder" checked=${!folder} hint="Recommended" onClick=${() => { native.forgetPicked(); setFolder(null); }}>A new folder for this task<//><${MenuItem} icon="folder-open" onClick=${async () => { const f = await native.pickFolder(); if (f) setFolder(f); }}>A folder I already have…<//><//>`}<//>
-    ${native && html`<div class="who-row-new"><span>Who does it</span><${Who} value=${valid} onChange=${choose} /></div>`}
-    ${native && [...new Set(team.map((m) => m.tool))].filter((id) => toolOf(id)?.needs).map((id) => html`<${SetUp} key=${id} tool=${id} />`)}
+    ${people.length > 0 && html`<div class="who-row-new"><span>Whose task</span><div class="who-picks" role="group" aria-label="Whose task it is">${[{ id: null, name: 'Mine' }, ...people].map((m) => html`<button type="button" class="pick" key=${m.id} aria-pressed=${to === m.id} onClick=${() => setTo(m.id)}>${m.id && html`<${Avatar} id=${m.id} size=${18} />`}${m.name}</button>`)}</div><label class="due">Due <input type="date" class="date" aria-label="Due date (optional)" value=${due} min=${new Date().toLocaleDateString('sv')} onInput=${(e) => setDue(e.target.value)} /></label></div>`}
+    ${to ? html`<p class="soft new-hint">${nameOf(to)} gets it in the inbox and accepts it, then works on it with their own agents.</p>`
+      : (native || startable().length > 0) && html`<div class="who-row-new"><span>Who does it</span><${Who} value=${valid} onChange=${choose} /></div>`}
+    ${!to && team.length > 0 && html`<div class="who-row-new"><span>How</span><div class="who-picks" role="group" aria-label="How they work">
+      ${[[null, 'Start right away', ''], ['ask', 'Plan first, I approve', `${first} divides the work between agents and people. Nothing starts before you agree.`], ['free', 'Let agents organise themselves', `${first} plans, and the steps start by themselves. Agents still ask before anything risky, and stop after 20 automatic starts.`]].map(([v, label, title]) => html`<button type="button" class="pick" key=${label} title=${title} aria-pressed=${plan === v} onClick=${() => setPlan(v)}>${label}</button>`)}</div></div>`}
+    ${plan && !to && team.length > 0 && html`<p class="soft new-hint">${plan === 'ask' ? `${first} divides the work between the team’s agents and people. You see the plan and start it.` : `${first} plans, and the agents start each other. They still ask before anything risky, and stop after 20 automatic starts until you allow more.`}</p>`}
+    ${native && !to && [...new Set(team.map((m) => m.tool))].filter((id) => toolOf(id)?.needs).map((id) => html`<${SetUp} key=${id} tool=${id} />`)}
     <ul class="ideas">${IDEAS.map(([icon, title, words]) => html`<li><button type="button" onClick=${() => app.write(words)}><${Icon} name=${icon} size=${18} />${title}</button></li>`)}</ul>
-    ${native && !names.length && html`<p class="soft">Without an agent, this becomes a task for you and your team.</p>`}</div>`;
+    ${!to && !team.length && html`<p class="soft">Without an agent, this becomes a task for you and your team.</p>`}</div>`;
 }
 
 /** Puts agents on a task and gives them the first message. Problems show up in the conversation. */
-async function begin({ task: id, title, text, files, team, relay }) {
+async function begin({ task: id, title, text, files, team, relay, plan }) {
+  const shown = text;
+  if (plan) text = PLAN + text;
   try {
-    const made = await native.startWork({ task: id, title, owner: nameOf(app.state.me), members: team, text, files: files.map((f) => f.id), relay });
+    const here = team.filter((m) => !isRemote(local(m.tool))).map((m) => ({ ...m, tool: local(m.tool) }));
+    if (!here.length && files.length) await native.addFiles({ task: id, title, files: files.map((f) => f.id) });
+    for (const m of team.filter((x) => isRemote(local(x.tool)))) await act('request', { brief: id, worker: m.tool, text });
+    if (!here.length) return;
+    const made = await native.startWork({ task: id, title, owner: nameOf(app.state.me), members: here, text, shown, files: files.map((f) => f.id), relay });
     const theirs = app.chats.filter((c) => made.includes(c.id)).map((c) => c.agent);
     act('edit', { id, agents: [...new Set([...(task(id)?.agents ?? []), ...theirs])] });
   } catch (err) { toast(err.message); }
+}
+
+/** Asks this person's agent to divide a task that is already there. */
+export function planTask(b) {
+  const tool = lastWho().tools.map(local).find((id) => !isRemote(id)) ?? app.agents?.find((a) => !a.needs)?.id ?? 'claude';
+  begin({ task: b.id, title: b.title, text: b.goal, files: [], team: [{ tool }], plan: true });
+  go(`task/${b.id}`);
 }
 
 // ---- setting an agent up ---------------------------------------------------
@@ -233,13 +271,18 @@ function entries(b, chats) {
   const out = [{ key: 'goal', at: b.at, by: b.by, text: b.goal, mentions: [] }];
   for (const n of app.state.comments) if (n.brief === b.id && !mirrored.has(n.id)) out.push({ key: n.id, comment: n, at: n.at, by: n.by, text: n.text, mentions: n.mentions });
   for (const c of chats) c.items.forEach((i, n) => { if (i.type !== 'turn' || i.files?.length || i.stopped) out.push({ key: `${c.id}-${i.id}`, at: i.at + app.skew, by: c.agent, chat: c, item: i, live: n === c.items.length - 1 }); });
+  for (const h of app.state.handovers) if (h.brief === b.id) {
+    out.push({ key: h.id, at: h.at, by: h.from, event: html`${h.first ? 'gave this task to' : 'handed this task to'} <b>${nameOf(h.to)}</b>${h.note && html`<br />“${h.note}”`}` });
+    if (h.answeredAt) out.push({ key: `${h.id}a`, at: h.answeredAt, by: h.to, event: h.status === 'accepted' ? 'took it on' : 'did not take it on' });
+  }
+  for (const s of app.state.stages) if (s.brief === b.id) out.push({ key: s.id, at: s.at, by: s.by, event: html`finished <b>${s.title}</b>${!s.item && s.note && html`<br />${s.note}`}`, outputs: s.outputs });
   for (const e of app.state.feed) if ((e.type === 'gate.decided' || e.type === 'member.joined') && app.state.gates.find((g) => g.id === e.id)?.brief === b.id) out.push({ key: `e${e.seq}`, at: e.at, by: e.by, event: `${e.note === 'approved' ? 'approved' : 'declined'}: ${app.state.gates.find((g) => g.id === e.id).action}` });
   return out.sort((x, y) => x.at - y.at);
 }
 
 function Entry({ e, b, before }) {
   const same = before && before.by === e.by && !before.event && !e.event && e.at - before.at < 10 * 60_000;
-  if (e.event) return html`<li class="event"><p><b>${You(e.by)}</b> ${e.event}</p></li>`;
+  if (e.event) return html`<li class="event"><p><b>${You(e.by)}</b> ${e.event}</p>${e.outputs?.length > 0 && html`<div class="made">${e.outputs.map((id) => html`<${Chip} key=${id} id=${id} />`)}</div>`}</li>`;
   const { item, chat } = e;
   const mineToPass = e.comment && !isMe(e.by) && !isAgent(e.by) && native && chatsOf(b.id).filter((c) => e.comment.mentions.includes(c.agent));
   let body;
@@ -260,60 +303,71 @@ export function Conversation({ b, Requests }) {
   const stick = useRef(true);
   const [to, setTo] = useState(null);
   // Answering in a teammate's task must not start an agent of your own unless you choose one.
-  const [who, setWho] = useState(isMe(b.by) && !b.agents.length ? lastWho() : { tools: [], group: null });
+  const [who, setWho] = useState(isMe(b.lead) && !b.agents.some((id) => isMe(agent(id)?.owner)) ? lastWho() : { tools: [], group: null });
+  // Teammates' agents that were asked something here, or were just added.
+  const theirs = [...new Set([...(app.remotes[b.id] ?? []), ...app.state.jobs.filter((j) => j.brief === b.id && !j.item).map((j) => j.worker)])].filter((id) => worker(id)?.ready && !isMe(id.split('/')[0]));
   const all = entries(b, chats);
   const active = chats.filter((c) => ['starting', 'working'].includes(c.state));
   const tail = all.at(-1);
   useEffect(() => { if (stick.current && list.current) list.current.scrollTop = list.current.scrollHeight; }, [all.length, tail?.item?.text?.length, tail?.item?.list?.length, active.length]);
-  const chosen = to === null ? chats.map((c) => c.id) : to.filter((id) => chats.some((c) => c.id === id));
+  const all4 = [...chats.map((c) => c.id), ...theirs];
+  const chosen = to === null ? (chats.length ? [...chats.map((c) => c.id), ...theirs.filter((id) => app.remotes[b.id]?.has(id))] : theirs) : to.filter((id) => all4.includes(id));
   const closed = b.status === 'done';
   const people = [...app.state.members, ...app.state.agents].filter((x) => !isMe(x.id));
+  const away = app.state.runs.filter((r) => r.brief === b.id && r.status === 'running' && !chats.some((c) => c.agent === r.by));
+  const asked = app.state.jobs.filter((j) => j.brief === b.id && j.needsOk && !isMe(j.to));
 
   const send = async (text, files) => {
     const names = files.map((f) => f.name);
     const shared = text || `Added ${names.join(', ')}`;
     if (!await act('comment', { brief: b.id, text: names.length && text ? `${text}\n\n${names.length === 1 ? 'File' : 'Files'}: ${names.join(', ')}` : shared })) return false;
     stick.current = true;
-    if (!native || app.state.info.demo) return true;
+    if (app.state.info.demo) return true;
     const say = text || 'I added files to the Materials folder. Please take them into account.';
     // Naming an agent sends it to that one only.
     const named = chats.filter((c) => [nameOf(c.agent), fullName(c.agent)].some((n) => text.toLowerCase().includes(`@${n.toLowerCase()}`))).map((c) => c.id);
-    const target = named.length ? named : chosen;
+    const target = named.length ? named : chosen.filter((id) => !isRemote(id));
+    const remote = named.length ? [] : chosen.filter(isRemote);
+    if (remote.length) {
+      if (files.length && !target.length) await native?.addFiles({ task: b.id, title: b.title, files: files.map((f) => f.id) }).catch((err) => toast(err.message));
+      for (const id of remote) await act('request', { brief: b.id, worker: id, text: say });
+    }
     if (target.length) await native.say({ task: b.id, title: b.title, owner: nameOf(app.state.me), to: target, text: say, files: files.map((f) => f.id) }).catch((err) => toast(err.message));
-    else if (!chats.length && members(who).length) await begin({ task: b.id, title: b.title, text: `${b.goal.includes(b.title.replace(/…$/, '')) ? '' : `${b.title}\n`}${b.goal}\n\n${say}`, files, team: members(who), relay: app.groups.find((g) => g.id === who.group)?.relay });
+    else if (!remote.length && !chats.length && members(who).length) await begin({ task: b.id, title: b.title, text: `${b.goal.includes(b.title.replace(/…$/, '')) ? '' : `${b.title}\n`}${b.goal}\n\n${say}`, files, team: members(who), relay: app.groups.find((g) => g.id === who.group)?.relay });
     return true;
   };
   return html`<div class="conversation"><ul class="scroll thread" ref=${list} aria-live="polite" onScroll=${(e) => { stick.current = e.target.scrollHeight - e.target.scrollTop - e.target.clientHeight < 80; }}>
       ${all.map((e, n) => html`<${Entry} key=${e.key} e=${e} b=${b} before=${all[n - 1]} />`)}
       <${Requests} b=${b} />
-      ${active.map((c) => html`<li class="status" key=${c.id}><i class="spin" /><span>${nameOf(c.agent)} ${c.state === 'starting' ? 'is getting ready' : 'is working'}…</span><${Button} kind="small" icon="square" onClick=${() => native.stopChat(c.id)}>Stop<//></li>`)}</ul>
+      ${active.map((c) => html`<li class="status" key=${c.id}><i class="spin" /><span>${nameOf(c.agent)} ${c.state === 'starting' ? 'is getting ready' : 'is working'}…</span><${Button} kind="small" icon="square" onClick=${() => native.stopChat(c.id)}>Stop<//></li>`)}
+      ${away.map((r) => html`<li class="status" key=${r.id}><i class="spin" /><span>${nameOf(r.by)}: ${r.live?.at(-1)?.title ?? 'working'}…</span></li>`)}
+      ${asked.map((j) => html`<li class="status" key=${j.id}><${Icon} name="clock" size=${14} /><span>Waiting for ${nameOf(j.to)} to start ${nameOf(j.worker)}</span>${isMe(agent(j.by)?.owner ?? j.by) && html`<${Button} kind="small" onClick=${() => act('job-cancel', { id: j.id })}>Cancel<//>`}</li>`)}</ul>
     ${closed ? html`<p class="closed">This task is done. <button type="button" class="text-button" onClick=${() => act('finish', { id: b.id, done: false })}>Continue it</button></p>`
-      : html`<div class="write-area"><${Composer} key=${b.id} id=${b.id} people=${people} label="Message" placeholder=${chats.length ? 'Reply, ask for changes, or add files…' : native && !app.state.info.demo && members(who).length ? 'Write a message to start…' : 'Write to your team…'} onSend=${send}>
-          ${chats.length > 0 && html`<div class="who-picks" role="group" aria-label="Send to">${chats.map((c) => html`<button type="button" class="pick" key=${c.id} aria-pressed=${chosen.includes(c.id)} title=${chosen.includes(c.id) ? 'Gets your message' : 'Does not get your message'} onClick=${() => setTo(chosen.includes(c.id) ? chosen.filter((x) => x !== c.id) : [...chosen, c.id])}>${toolOf(c.tool)?.name ?? nameOf(c.agent)}</button>`)}</div>`}<//>
-        ${!chats.length && native && !app.state.info.demo && html`<div class="who-row-new"><span>${members(who).length ? 'Who does it' : 'Ask an agent of yours'}</span><${Who} value=${who} onChange=${setWho} /></div>`}
-        ${app.state.members.length > 1 && html`<p class="shared">Your team sees this conversation. Steps and files stay on this Mac.</p>`}</div>`}</div>`;
+      : html`<div class="write-area"><${Composer} key=${b.id} id=${b.id} people=${people} label="Message" placeholder=${chats.length || chosen.length ? 'Reply, ask for changes, or add files…' : native && !app.state.info.demo && members(who).length ? 'Write a message to start…' : 'Write to your team…'} onSend=${send}>
+          ${all4.length > 0 && html`<div class="who-picks" role="group" aria-label="Send to">${chats.map((c) => html`<button type="button" class="pick" key=${c.id} aria-pressed=${chosen.includes(c.id)} title=${chosen.includes(c.id) ? 'Gets your message' : 'Does not get your message'} onClick=${() => setTo(chosen.includes(c.id) ? chosen.filter((x) => x !== c.id) : [...chosen, c.id])}>${toolOf(c.tool)?.name ?? nameOf(c.agent)}</button>`)}${theirs.map((id) => html`<button type="button" class="pick" key=${id} aria-pressed=${chosen.includes(id)} onClick=${() => setTo(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id])}>${nameOf(id)}</button>`)}</div>`}<//>
+        ${!all4.length && (native || startable().length > 0) && !app.state.info.demo && html`<div class="who-row-new"><span>${members(who).length ? 'Who does it' : 'Ask an agent of yours'}</span><${Who} value=${who} onChange=${setWho} /></div>`}
+        ${app.state.members.length > 1 && html`<p class="shared">Your team sees this conversation, the steps agents take, and the files they make.</p>`}</div>`}</div>`;
 }
 
 /** Adds an agent to a running conversation. */
 export function AddAgent({ b }) {
   if (!native || app.state.info.demo || !app.agents) return null;
+  const others = startable().filter((w) => !isMe(w.member));
   const add = (tool) => begin({ task: b.id, title: b.title, files: [], team: [{ tool }], text: `You are joining this task. The goal: ${b.goal}\n\nCatch up with sync and the files in the folder, then say in one or two sentences how you can help, and wait for an answer.` });
-  return html`<${Menu} align="right" label="Add an agent" trigger=${html`<${Icon} name="user-plus" /><span>Add</span>`}>${app.agents.map((a) => html`<${MenuItem} key=${a.id} icon="bot" hint=${a.needs ? 'Set up' : ''} onClick=${() => add(a.id)}>${a.name}<//>`)}<//>`;
+  return html`<${Menu} align="right" label="Add an agent" trigger=${html`<${Icon} name="user-plus" /><span>Add</span>`}>${app.agents.map((a) => html`<${MenuItem} key=${a.id} icon="bot" hint=${a.needs ? 'Set up' : ''} onClick=${() => add(a.id)}>${a.name}<//>`)}
+    ${others.length > 0 && html`<hr />${others.map((w) => html`<${MenuItem} key=${w.id} icon="users" hint=${w.share === 'team' ? '' : 'Asks first'} onClick=${() => { (app.remotes[b.id] ??= new Set()).add(w.id); app.redraw(); }}>${w.name}<//>`)}`}<//>`;
 }
 
 // ---- files -----------------------------------------------------------------
 
-const size = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);
-
+/** What the team has for this task, with older versions one click away. */
 export function Files({ b }) {
-  const [list, setList] = useState(null);
-  const busy = chatsOf(b.id).map((c) => `${c.state}${c.items.length}`).join();
-  useEffect(() => { const timer = setTimeout(() => native.files(b.id).then(setList, () => {}), 300); return () => clearTimeout(timer); }, [b.id, busy]);
-  if (!list?.folder) return null;
-  const row = (f) => html`<li key=${f.path}><button type="button" title="Look at ${f.path}" onClick=${() => native.previewFile({ task: b.id, name: f.path }).catch((err) => toast(err.message))}><${Icon} name="file-text" size=${16} /><span>${f.path.replace(/^Materials\//, '')}<small>${size(f.size)}, ${ago(f.at)}</small></span></button><${IconButton} icon="external-link" label="Open ${f.path}" onClick=${() => native.openFile({ task: b.id, name: f.path })} /></li>`;
-  const made = list.files.filter((f) => !f.material), given = list.files.filter((f) => f.material);
-  return html`<section><h2>Files <span class="push"><${Button} kind="small" onClick=${() => native.showFolder(b.id)}>Show in Finder<//></span></h2>
+  const files = outputsOf(b.id);
+  const older = (o) => { const out = []; for (let p = o.replaces; p; p = app.state.outputs.find((x) => x.id === p)?.replaces) { const x = app.state.outputs.find((y) => y.id === p); if (!x) break; out.push(x); } return out; };
+  const row = (o) => html`<li key=${o.id}><button type="button" title="Look at ${o.name}" onClick=${() => look(o)}><${Icon} name=${fileIcon(o.name)} size=${16} /><span>${o.name}<small>${nameOf(o.by)}, ${ago(o.at)}${o.version > 1 ? `, version ${o.version}` : ''}</small></span></button>
+    ${(o.version > 1 || native) && html`<${Menu} align="right" label="More for ${o.name}" trigger=${html`<${Icon} name="ellipsis" />`}>${native && html`<${MenuItem} icon="folder-open" onClick=${() => native.revealShared({ id: o.id, name: o.name }).catch((err) => toast(err.message))}>Show in Finder<//>`}${older(o).map((x) => html`<${MenuItem} key=${x.id} icon="history" onClick=${() => look(x)}>Version ${x.version}, ${ago(x.at)}<//>`)}<//>`}</li>`;
+  const made = files.filter((o) => o.kind === 'result').reverse(), given = files.filter((o) => o.kind === 'material').reverse();
+  return html`<section><h2>Files ${native && !app.state.info.demo && chatsOf(b.id).length > 0 && html`<span class="push"><${Button} kind="small" onClick=${() => native.showFolder(b.id)}>Open folder<//></span>`}</h2>
     ${made.length ? html`<ul class="files">${made.map(row)}</ul>` : html`<p class="soft">Results will appear here.</p>`}
     ${given.length > 0 && html`<h3>Material</h3><ul class="files">${given.map(row)}</ul>`}</section>`;
 }
-

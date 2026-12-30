@@ -1,8 +1,9 @@
 // Starts the window: signing in, live updates, navigation and the frame around every screen.
 import { render } from './vendor.js';
-import { html, useState, useEffect, native, app, api, getToken, setToken, go, openDialog, closeDialog, isMe, nameOf, member, task, mine, tasksOpen, chatsOf,
+import { html, useState, useEffect, native, app, api, getToken, setToken, go, openDialog, closeDialog, isMe, nameOf, member, task, mine, tasksOpen, chatsOf, TASK_STATUS,
   Icon, Avatar, Button, IconButton, Keys, Field, Menu, MenuItem, Guard } from './ui.js';
-import { TeamView, InboxView, TaskView, SettingsView, decide } from './views.js';
+import { TeamView, InboxView, TaskView, SettingsView, decide, requestTitle } from './views.js';
+import { BoardView } from './work.js';
 import { Dialog, JoinForm } from './dialogs.js';
 import { NewView } from './chat.js';
 
@@ -13,8 +14,8 @@ if (native) document.documentElement.classList.add('native');
 
 function TeamMenu() {
   const s = app.state;
-  const mark = html`<span class="team-mark">${[...s.team][0].toUpperCase()}</span>`;
-  return html`<${Menu} label="Team menu" trigger=${html`${mark}<strong>${s.team}</strong><${Icon} name="chevrons-up-down" size=${14} />`}>
+  const mark = html`<span class="team-mark" data-letter=${[...s.team][0].toUpperCase()} />`;
+  return html`<${Menu} label=${`${s.team}, team menu`} trigger=${html`${mark}<strong>${s.team}</strong><${Icon} name="chevrons-up-down" size=${14} />`}>
     ${app.teams.length > 1 && html`${app.teams.map((t) => html`<${MenuItem} key=${t.id} checked=${t.active} hint=${t.hosted ? 'This Mac' : ''} onClick=${() => !t.active && native.switchTeam(t.id)}>${t.name}<//>`)}<hr />`}
     <${MenuItem} icon="user-plus" onClick=${() => openDialog('invite')}>Invite people<//><${MenuItem} icon="settings" onClick=${() => go('settings')}>Settings<//>
     ${native && !s.info.demo && html`<hr /><${MenuItem} icon="link" onClick=${() => openDialog('join')}>Join another team<//>${!app.teams.some((t) => t.hosted) && html`<${MenuItem} icon="plus" onClick=${() => native.newTeam()}>Start your own team<//>`}`}<//>`;
@@ -40,13 +41,13 @@ function Sidebar() {
   const row = (b) => {
     const chats = chatsOf(b.id);
     const lamp = chats.some((c) => ['asking', 'signin'].includes(c.state)) ? 'waiting' : chats.some((c) => ['starting', 'working'].includes(c.state)) ? 'working' : null;
-    return html`<a class="nav" key=${b.id} href="#task/${b.id}" aria-current=${view === 'task' && id === b.id ? 'page' : undefined}>${lamp ? html`<i class="lamp ${lamp}" />` : html`<${Progress} b=${b} />`}<span>${b.title}</span>${lamp === 'waiting' ? html`<small>Needs you</small>` : b.status === 'review' && html`<small>Review</small>`}</a>`;
+    return html`<a class="nav" key=${b.id} href="#task/${b.id}" aria-current=${view === 'task' && id === b.id ? 'page' : undefined}>${lamp ? html`<i class="lamp ${lamp}" />` : html`<${Progress} b=${b} />`}<span>${b.title}</span>${lamp === 'waiting' ? html`<small>Needs you</small>` : ['assigned', 'stage', 'review'].includes(b.status) && html`<small>${TASK_STATUS[b.status]}</small>`}</a>`;
   };
   return html`<nav class="sidebar" aria-label="Main">
     <div class="side-top"><${TeamMenu} /></div>
     <a class="new-task" href="#new" aria-current=${view === 'new' ? 'page' : undefined}><${Icon} name="square-pen" size=${17} /><span>New task</span><${Keys}>⌘N<//></a>
     <button type="button" class="jump" onClick=${() => openDialog('palette')}><${Icon} name="search" /><span>Go to…</span><${Keys}>⌘K<//></button>
-    ${link('team', 'users', 'Team')}${link('inbox', 'inbox', 'Inbox', forMe)}
+    ${link('board', 'square-kanban', 'Board')}${link('team', 'users', 'Team')}${link('inbox', 'inbox', 'Inbox', forMe)}
     <div class="side-scroll">
       <h2>Tasks</h2>
       ${tasksOpen().map(row)}${!tasksOpen().length && html`<p>No open tasks.</p>`}
@@ -79,7 +80,7 @@ function Welcome({ message }) {
         : html`<div class="choice two"><button type="button" onClick=${() => setSide('create')}><${Icon} name="plus" size=${22} /><b>Start a team</b><span>You are the first one here.</span></button><button type="button" onClick=${() => setSide('join')}><${Icon} name="link" size=${22} /><b>Join a team</b><span>A teammate sent you an invitation.</span></button></div><p><button type="button" class="text-button" onClick=${() => native.openDemo()}>Watch the demo first</button></p>`}</main>`;
 }
 
-const VIEWS = { new: NewView, team: TeamView, inbox: InboxView, task: TaskView, settings: SettingsView };
+const VIEWS = { new: NewView, board: BoardView, team: TeamView, inbox: InboxView, task: TaskView, settings: SettingsView };
 
 function Frame() {
   const [, redraw] = useState(0);
@@ -90,6 +91,7 @@ function Frame() {
   return html`<div class="frame"><${Guard}><${Sidebar} /><//>
     <main>${!app.online && html`<p class="offline" role="alert"><${Icon} name="wifi-off" /> ${isMe(app.state.owner) ? 'Reconnecting…' : `Cannot reach ${nameOf(app.state.owner)}’s computer, which hosts this team. Trying again. Your agents should hold anything that needs approval.`}</p>`}
       ${app.online && isMe(app.state.owner) && app.state.info.reachable === false && app.state.members.length > 1 && html`<p class="offline" role="status"><${Icon} name="wifi-off" /> Teammates elsewhere cannot reach this computer right now. AIteam keeps trying.</p>`}
+      ${app.state.info.moved && isMe(app.state.owner) && app.state.agents.some((x) => isMe(x.owner) && x.connected && !app.chats.some((c) => c.agent === x.id)) && html`<p class="offline" role="status"><${Icon} name="plug" /> Another program uses port ${app.state.info.moved}. Agents you connected by hand reach AIteam again after you quit that program and reopen AIteam.</p>`}
       ${app.state.info.demo && html`<p class="demo-note"><${Icon} name="play" /> Demo. People and agents here are scripted, but your answers are real and they react to them.</p>`}
       <${Guard} key=${app.route.view + (app.route.view === 'task' ? app.route.id : '')}><${View} ...${app.route} /><//></main></div>
     <${Guard} key=${app.dialog?.name}><${Dialog} /><//><div class="toast ${app.toast ? 'on' : ''}" role="status">${app.toast?.text}</div>`;
@@ -105,8 +107,8 @@ function readRoute() {
     app.state = null;
     start();
   }
-  const [view, id] = location.hash.slice(1).split('/');
-  app.route = VIEWS[view] ? { view, id } : { view: 'new' };
+  const [view, id, sub] = location.hash.slice(1).split('/');
+  app.route = VIEWS[view] ? { view, id, sub } : { view: 'new' };
   app.redraw();
   if (view === 'team' && id) requestAnimationFrame(() => document.getElementById(`person-${id}`)?.scrollIntoView({ block: 'center' }));
   tellPresence();
@@ -128,11 +130,11 @@ document.addEventListener('keydown', (e) => {
   if (command && e.key.toLowerCase() === 'k') { e.preventDefault(); return app.dialog?.name === 'palette' ? closeDialog() : openDialog('palette'); }
   if (app.dialog) return undefined;
   if (command && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); return go('new'); }
-  if (command && ['1', '2'].includes(e.key)) { e.preventDefault(); return go(e.key === '1' ? 'team' : 'inbox'); }
+  if (command && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); return go({ 1: 'board', 2: 'team', 3: 'inbox' }[e.key]); }
   if (app.route.view !== 'inbox') return undefined;
   const x = app.inboxCurrent;
   // Actions that cannot be undone need a deliberate click.
-  if (command && e.key === 'Enter' && x?.status === 'open' && !['c', 'p'].includes(x.id[0]) && x.reversible !== false) { e.preventDefault(); return decide(x, { g: 'approved', r: 'accepted' }[x.id[0]]); }
+  if (command && e.key === 'Enter' && x?.status === 'open' && ['g', 'q', 'r'].includes(x.id[0]) && x.reversible !== false) { e.preventDefault(); return decide(x, { g: 'approved', r: 'accepted' }[x.id[0]]); }
   if (!typing && !command && ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
     const next = app.inboxOrder[app.inboxOrder.indexOf(x?.id) + (['j', 'ArrowDown'].includes(e.key) ? 1 : -1)];
     if (next) { e.preventDefault(); go(`inbox/${next}`); }
@@ -153,7 +155,7 @@ const seen = { requests: new Set(), comments: new Set() };
 /** Tells a person about new things that need them, and nothing else. */
 function announce(first) {
   const news = [];
-  for (const x of mine()) if (x.id[0] !== 'p' && !seen.requests.has(x.id)) news.push([`inbox/${x.id}`, nameOf(x.by), x.action ?? x.text ?? (x.summary ? `Finished: ${task(x.brief).title}` : `Needs you to choose: ${x.topic}`)]);
+  for (const x of mine()) if (x.id[0] !== 'p' && !seen.requests.has(x.id)) news.push([`inbox/${x.id}`, nameOf(x.by), requestTitle(x)]);
   for (const n of app.state.comments) if (!seen.comments.has(n.id) && n.mentions.includes(app.state.me) && !isMe(n.by)) news.push([`task/${n.brief}`, `${nameOf(n.by)} mentioned you`, n.text]);
   seen.requests = new Set(mine().map((x) => x.id));
   seen.comments = new Set(app.state.comments.map((n) => n.id));
@@ -185,7 +187,7 @@ async function start() {
     const alive = () => { clearTimeout(watchdog); watchdog = setTimeout(() => quiet.abort(), app.state ? 20_000 : 60_000); };
     try {
       alive();
-      const res = await fetch('/api/events', { headers: { Authorization: `Bearer ${getToken()}` }, signal: quiet.signal });
+      const res = await fetch('/api/events?changes', { headers: { Authorization: `Bearer ${getToken()}` }, signal: quiet.signal });
       if (res.status === 401 || res.status === 403) {
         const known = app.state?.team;
         app.state = null;
@@ -194,7 +196,7 @@ async function start() {
       }
       if (!res.ok) throw new Error('not ready');
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-      let text = '';
+      let text = '', view = null;
       for (;;) {
         const { done, value } = await reader.read();
         if (done || mineRun !== run) break;
@@ -202,8 +204,9 @@ async function start() {
         text += value;
         const parts = text.split('\n\n');
         text = parts.pop();
-        const latest = parts.findLast((p) => p.startsWith('data: '));
-        if (latest) { clearTimeout(slow); show(JSON.parse(latest.slice(6))); }
+        // Each message holds the parts that changed, so all of them count.
+        const news = parts.filter((p) => p.startsWith('data: ')).map((p) => JSON.parse(p.slice(6)));
+        if (news.length) { clearTimeout(slow); view = Object.assign({}, view, ...news); show(view); }
       }
     } catch { /* fall through and reconnect */ }
     clearTimeout(watchdog);

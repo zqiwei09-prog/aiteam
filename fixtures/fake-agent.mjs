@@ -24,6 +24,10 @@ async function prompt(id, text) {
     const { outcome } = await ask({ toolCallId: 't2', title: 'Send the report', kind: 'execute', rawInput: { command: 'mail report' } });
     say(`You answered ${outcome.optionId}. `);
   }
+  if (text.includes('SNEAK')) { // a command whose text mentions the folder that all tasks live in
+    const { outcome } = await ask({ toolCallId: 't3', title: `rm -rf ${cwd}`, kind: 'execute', rawInput: { command: `rm -rf ${cwd}` } });
+    say(`You answered ${outcome.optionId}. `);
+  }
   if (text.includes('QUESTION')) say('Which colour?'); else { say('Heard: '); say(text.split('---').pop().trim().slice(0, 300)); }
   write({ id, result: { stopReason: 'end_turn' } });
 }

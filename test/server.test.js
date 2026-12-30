@@ -51,7 +51,7 @@ test('state never exposes tokens, and odd requests are refused', async (t) => {
   const { call, human, url } = await boot(t);
   assert.ok(!JSON.stringify((await call('/api/state', human.token)).body).includes('tokenHash'));
   assert.equal((await call('/api/human/constructor', human.token, {})).status, 404);
-  assert.equal((await call('/api/human/brief', human.token, { title: 'x'.repeat(70_000) })).status, 413);
+  assert.equal((await call('/api/human/brief', human.token, { title: 'x'.repeat(300_000) })).status, 413);
   const { port } = new URL(url);
   const status = await new Promise((r) => http.get({ port, host: '127.0.0.1', path: '/../package.json' }, (res) => { res.resume(); r(res.statusCode); }));
   assert.equal(status, 404);
@@ -80,7 +80,7 @@ test('the demo runs to the end', async (t) => {
   const server = createServer(store).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
-  store.on('change', (e) => { if (e.type === 'delivery.made') setTimeout(() => store.decideGate('m1', { id: 'g1', verdict: 'approved' }), 20); });
+  store.on('change', (e) => { if (e.type === 'delivery.made') setTimeout(() => { if (store.gates.get('g1').status === 'open') store.decideGate('m1', { id: 'g1', verdict: 'approved' }); }, 20); });
   await runDemo(store, `http://127.0.0.1:${server.address().port}`, { pace: 1 }).done;
   assert.deepEqual(store.metrics(), { reached: 3, settled: 2, done: 0 });
 });
@@ -100,4 +100,26 @@ test('MCP over HTTP: works for agents, refuses everyone else', async (t) => {
   assert.equal((await rpc({ id: 3, method: 'ping' }, { Authorization: `Bearer ${human.token}` })).status, 401);
   assert.equal((await rpc({ id: 3, method: 'ping' }, { Origin: 'https://evil.example' })).status, 403);
   assert.equal((await fetch(`${url}/mcp`, { headers: { Authorization: `Bearer ${agent.token}` } })).status, 405);
+});
+
+test('windows get the whole view once and then only what changed; older windows always get all of it', async (t) => {
+  const { store, human, url } = await boot(t);
+  const listen = async (query) => {
+    const stop = new AbortController();
+    t.after(() => stop.abort());
+    const res = await fetch(`${url}/api/events${query}`, { headers: { Authorization: `Bearer ${human.token}` }, signal: stop.signal });
+    assert.equal(res.headers.get('content-encoding'), 'gzip');
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let text = '';
+    return async () => { while (!text.includes('\n\n')) text += (await reader.read()).value; const [first, ...rest] = text.split('\n\n'); text = rest.join('\n\n'); return JSON.parse(first.replace(/^data: /, '')); };
+  };
+  const now = await listen('?changes&background'), old = await listen('?background');
+  const [whole, all] = [await now(), await old()];
+  assert.deepEqual(Object.keys(whole).sort(), Object.keys(all).sort());
+  store.comment(human.id, { brief: 'b1', text: 'Hello' });
+  const [change, again] = [await now(), await old()];
+  assert.equal(change.comments[0].text, 'Hello');
+  assert.ok(!('briefs' in change) && !('decisions' in change), 'unchanged parts stay away');
+  const strip = ({ now: _, ...x }) => x;
+  assert.deepEqual(strip({ ...whole, ...change }), strip(again), 'together they are the same');
 });

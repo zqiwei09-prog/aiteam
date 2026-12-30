@@ -1,7 +1,9 @@
 // The four screens: team, inbox, task and settings.
 import { html, useState, useEffect, native, app, act, go, toast, openDialog, isAgent, isMe, you, You, nameOf, member, agent, task, decision, request, requests, mine, tasksOpen,
-  ago, since, PRESENCE, KINDS, Icon, Avatar, Who, Faces, Button, IconButton, Keys, Field, Menu, MenuItem, PersonMenu, Empty, agentLine, chatsOf, toolOf } from './ui.js';
-import { AddAgent, AskCard, Conversation, Files, SetUp } from './chat.js';
+  ago, since, PRESENCE, KINDS, Icon, Avatar, Who, Faces, Button, IconButton, Keys, Field, Menu, MenuItem, PersonMenu, Empty, agentLine, chatsOf, stepsOf, toolOf, day, late } from './ui.js';
+import { AddAgent, AskCard, Conversation, Files, SetUp, draft, planTask } from './chat.js';
+import { Context, FlowTab, Pool, ProcessTab, ShareMenu, Status, StepActions } from './work.js';
+import { Markdown } from './markdown.js';
 
 const taskLink = (id) => html`<a class="task-link" href="#task/${id}">${task(id)?.title}</a>`;
 const Header = ({ title, children, back }) => html`<header class="bar">${back}<h1>${title}</h1><div class="bar-end">${children}</div></header>`;
@@ -46,7 +48,7 @@ function PersonRow({ m }) {
         <p><b>${a.name}</b> ${a.status?.doing ?? ''}<small class="state ${a.now.state}">${agentLine(a)}${a.status && html`<span class="in"> in ${taskLink(a.status.brief)}</span>`}</small></p>
         ${(isMe(a.owner) || isMe(s.owner)) && html`<${Menu} align="right" label="Options for ${a.name}" trigger=${html`<${Icon} name="chevron-down" />`}><${MenuItem} icon="plug" danger onClick=${() => openDialog('confirm', { title: `Disconnect ${a.name}?`, text: 'Its token stops working straight away and its open requests are withdrawn.', action: 'Disconnect', run: () => act('revoke', { id: a.id }) })}>Disconnect<//><//>`}
       </div>`)}
-      ${!items.length && !theirs.length && html`<p class="soft">${leads.length ? html`Leads ${leads.slice(0, 2).map((b, i) => html`${i ? ', ' : ''}${taskLink(b.id)}`)}` : isMe(m.id) ? 'No work here yet.' : 'No work or agents here yet.'}</p>`}
+      ${!items.length && !theirs.length && html`<p class="soft">${leads.length ? html`Leads ${leads.slice(0, 2).map((b, i) => html`${i ? ', ' : ''}${taskLink(b.id)}`)}` : 'No work here yet.'}</p>`}
       ${isMe(m.id) && !theirs.length && s.members.length > 1 && s.briefs.length > 0 && !native && html`<${Button} icon="plug" kind="small" onClick=${() => openDialog('connect')}>Connect your agent<//>`}
     </div>
   </li>`;
@@ -69,6 +71,11 @@ function feedLine(e, inside) {
     case 'agent.checkin': return html`started: ${e.note}`;
     case 'brief.created': return html`created ${taskLink(e.id)}`;
     case 'brief.changed': return html`updated ${taskLink(e.id)}`;
+    case 'brief.phase': return e.by === 'system' ? html`paused the workflow of ${taskLink(e.id)}` : html`${{ running: 'started the workflow of', paused: 'paused the workflow of', draft: 'planned' }[e.note]} ${taskLink(e.id)}`;
+    case 'handover.made': { const h = app.state.handovers.find((x) => x.id === e.id); return h && html`${h.first ? 'gave' : 'handed over'} ${taskLink(h.brief)} to ${you(h.to)}`; }
+    case 'handover.answered': return html`${e.note === 'accepted' ? 'took on' : 'did not take on'} ${taskLink(e.brief)}`;
+    case 'stage.done': { const x = app.state.stages.find((y) => y.id === e.id); return x && html`finished a stage, “${x.title}”${on}`; }
+    case 'job.asked': { const j = app.state.jobs.find((x) => x.id === e.id); return j && html`asked ${nameOf(j.worker)} for help${on}`; }
     case 'item.added': { const i = app.state.items.find((x) => x.id === e.id); return i && html`added “${i.text}”${on}`; }
     case 'item.changed': { const i = app.state.items.find((x) => x.id === e.id); return i && e.note && html`${{ doing: 'started', done: 'finished', todo: 'put back' }[e.note]} “${i.text}”${on}`; }
     case 'comment.added': { const n = app.state.comments.find((x) => x.id === e.id); return n && html`wrote “${excerpt(n.text)}”${on}`; }
@@ -119,14 +126,14 @@ export function TeamView() {
       <${Button} icon="user-plus" kind="primary" onClick=${() => openDialog('invite')}>Invite people<//>
     <//>
     <div class="split"><div class="scroll main-col"><${Start} /><${Waiting} />
-      <section><h2>People and their agents</h2><ul class="people">${people.map((m) => html`<${PersonRow} key=${m.id} m=${m} />`)}</ul></section></div>
+      <section><h2>People and their agents</h2><ul class="people">${people.map((m) => html`<${PersonRow} key=${m.id} m=${m} />`)}</ul></section><${Pool} /></div>
       <${Feed} /></div>`;
 }
 
 // ---- inbox -----------------------------------------------------------------
 
-const requestTitle = (x) => ({ p: x.title, g: x.action, q: x.text, c: `Choose: ${x.topic?.replaceAll('-', ' ')}`, r: task(x.brief)?.title })[x.id[0]];
-const requestKind = (x) => ({ p: 'needs your OK', g: 'wants approval', q: 'has a question', c: 'could not agree', r: 'finished' })[x.id[0]];
+export const requestTitle = (x) => ({ p: () => x.title, g: () => x.action, q: () => x.text, c: () => `Choose: ${x.topic?.replaceAll('-', ' ')}`, r: () => task(x.brief)?.title, h: () => task(x.brief)?.title, i: () => x.text, j: () => x.text, k: () => x.text, f: () => `Plan for “${task(x.brief)?.title}”`, l: () => task(x.brief)?.title })[x.id[0]]();
+const requestKind = (x) => ({ p: 'needs your OK', g: 'wants approval', q: 'has a question', c: 'could not agree', r: 'finished', h: x.first ? 'has a task for you' : 'hands over a task', i: 'started a workflow, this step is yours', j: `asks for ${nameOf(x.worker)}`, k: 'is stuck on a step', f: 'made a plan', l: 'reached the limit' })[x.id[0]];
 const drafts = new Map(); // half-written answers survive switching between requests
 
 export async function decide(x, action) {
@@ -134,14 +141,23 @@ export async function decide(x, action) {
   const kind = x.id[0];
   if (kind === 'q' && !note) return needsText('Write an answer first.');
   if (action === 'changes' && !note) return needsText('Say what needs to change first.');
+  if (kind === 'h' && action === 'declined' && !note) return needsText('Say why, so your teammate can plan.');
   const list = app.inboxOrder ?? [];
   const after = list[list.indexOf(x.id) + 1] ?? list[list.indexOf(x.id) - 1];
-  const out = kind === 'g' ? await act('gate', { id: x.id, verdict: action, note }) : kind === 'q' ? await act('answer', { question: x.id, answer: note })
+  const out = kind === 'h' ? await act('handover-answer', { id: x.id, verdict: action, note }) : kind === 'j' ? await act('job-decline', { id: x.id, reason: note }) : kind === 'g' ? await act('gate', { id: x.id, verdict: action, note }) : kind === 'q' ? await act('answer', { question: x.id, answer: note })
     : kind === 'c' ? await act('settle', { id: x.id, winner: action, note }) : await act('review', { id: x.id, verdict: action, note });
   if (!out) return;
   drafts.delete(x.id);
-  toast({ approved: 'Approved', denied: 'Declined', accepted: 'Accepted', changes: 'Changes requested' }[action] ?? (kind === 'q' ? 'Answer sent' : 'Decided'));
+  if (kind === 'h' && action === 'accepted') {
+    // The files come along, and the box is already filled in: one key and the agent goes on.
+    if (native) native.pullTask({ task: x.brief, title: task(x.brief).title }).catch((err) => toast(err.message));
+    draft(x.brief, x.first ? 'Start on this. First tell me in a few sentences how you want to do it.' : 'Go on from here. First tell me in a few sentences where it stands and what comes next.');
+    toast('It is yours now. The files are on their way.');
+    return go(`task/${x.brief}`);
+  }
+  toast({ approved: 'Approved', denied: 'Declined', declined: 'Declined', refuse: 'Declined', accepted: 'Accepted', changes: 'Changes requested' }[action] ?? (kind === 'q' ? 'Answer sent' : 'Decided'));
   if (app.route.view === 'inbox') go(after ? `inbox/${after}` : 'inbox');
+  return undefined;
 }
 function needsText(message) {
   toast(message);
@@ -156,11 +172,30 @@ function Draft({ x, label, placeholder }) {
 function Detail({ x }) {
   const kind = x.id[0];
   const b = task(x.brief);
-  const others = kind === 'p' ? [] : app.state.members.filter((m) => m.id !== x.for);
+  const others = !['g', 'q', 'c', 'r'].includes(kind) ? [] : app.state.members.filter((m) => m.id !== x.for);
   const top = html`<header class="detail-top"><${Who} id=${x.by} size=${26} /><span>${requestKind(x)}</span><time>${ago(x.at)}</time>
-    ${others.length > 0 && html`<${PersonMenu} align="right" value=${x.for} label="Hand this to someone else" onPick=${async (to) => { if (await act('route', { id: x.id, to })) toast(`Handed to ${you(to)}`); }}><${Avatar} id=${x.for} size=${20} presence=${false} /><span>For ${you(x.for)}</span><${Icon} name="chevron-down" size=${14} /><//>`}</header>`;
+    ${others.length > 0 && html`<${PersonMenu} align="right" value=${x.for} label=${`For ${you(x.for)}. Hand this to someone else`} onPick=${async (to) => { if (await act('route', { id: x.id, to })) toast(`Handed to ${you(to)}`); }}><${Avatar} id=${x.for} size=${20} presence=${false} /><span>For ${you(x.for)}</span><${Icon} name="chevron-down" size=${14} /><//>`}</header>`;
   const from = html`<p class="soft">Task: ${taskLink(b.id)}</p>`;
   if (kind === 'p') return html`<article class="detail">${top}${from}<${AskCard} chat=${x.chat} item=${x.item} /></article>`;
+  if (kind === 'h') return html`<article class="detail">${top}<h2>${b.title}</h2>${x.note && html`<p class="quote">${x.note}</p>`}
+    <dl class="facts"><div><dt>Goal</dt><dd>${b.goal}</dd></div>${[['Done when', b.done_when], ['Limits', b.constraints]].filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}${b.due && html`<div><dt>Due</dt><dd class=${late(b) ? 'danger' : ''}>${day(b.due)}</dd></div>`}</dl>
+    ${isMe(x.for) && html`<${Draft} key=${x.id} x=${x} label="Note" placeholder="Needed if you cannot take it on…" />
+    <footer><${Button} kind="primary" onClick=${() => decide(x, 'accepted')}>Take it on<//><${Button} onClick=${() => decide(x, 'declined')}>I cannot<//></footer>`}
+    ${!x.first && html`<${Context} brief=${b.id} open bare />`}</article>`;
+  if (kind === 'j') return html`<article class="detail">${top}<h2>${x.text}</h2>${from}
+    <p class="soft">${isMe(x.for) ? 'It would work on this Mac with your account and plan, in this task’s folder. You still answer its permission questions.' : `Only ${nameOf(x.for)} can start it.`}</p>
+    ${isMe(x.for) && html`<${Draft} key=${x.id} x=${x} label="Note (optional)" placeholder="Why not, or when…" />
+    <footer>${native && html`<${Button} kind="primary" onClick=${async () => { await native.allowJob(x.id); toast(`${nameOf(x.worker)} starts`); }}>Start ${nameOf(x.worker)}<//>`}<${Button} onClick=${() => decide(x, 'refuse')}>Not now<//></footer>`}</article>`;
+  if (kind === 'i' || kind === 'k') { const i = kind === 'k' ? { ...x, id: x.step } : x; return html`<article class="detail">${top}<h2>${x.text}</h2>${from}
+    ${kind === 'k' && html`<p class="notice">${x.problem}</p>`}${x.how && html`<p>${x.how}</p>`}${x.feedback && html`<p class="quote">Sent back: ${x.feedback}</p>`}${x.result && kind === 'k' && html`<${Markdown} text=${x.result} />`}
+    ${(x.after ?? []).map((a) => app.state.items.find((y) => y.id === a)).filter((y) => y?.result).map((y) => html`<section class="given"><h3>${y.text}</h3><${Markdown} text=${y.result} /></section>`)}
+    ${isMe(x.for) && html`<${Draft} key=${x.id} x=${x} label=${x.kind === 'check' ? 'Notes' : 'Result'} placeholder=${x.kind === 'check' ? 'Needed if you send it back…' : 'What the next step needs to know…'} /><${StepActions} b=${b} i=${i} mine=${kind === 'i'} note=${drafts.get(x.id)?.trim() ?? ''} />`}
+    <p><a class="task-link" href="#task/${b.id}/flow">See the whole workflow</a></p></article>`; }
+  if (kind === 'f') return html`<article class="detail">${top}<h2>${requestTitle(x)}</h2>${from}
+    <ol class="plan">${stepsOf(b.id).map((i, n) => html`<li key=${i.id}><b>${n + 1}</b><div><strong>${i.text}</strong>${i.how && html`<p>${i.how}</p>`}<small>${You(i.owner ?? b.lead)}${i.after?.length ? `, after step ${i.after.map((a) => stepsOf(b.id).findIndex((y) => y.id === a) + 1).join(' and ')}` : ', starts right away'}${i.kind === 'check' ? ', can send it back' : ''}</small></div></li>`)}</ol>
+    ${isMe(x.for) && html`<footer><${Button} kind="primary" onClick=${async () => { if (await act('flow', { id: b.id, on: true })) go(`task/${b.id}/flow`); }}>Start the plan<//><${Button} onClick=${() => openDialog('flow', { brief: b.id })}>Change it<//></footer>`}</article>`;
+  if (kind === 'l') return html`<article class="detail">${top}<h2>Agents started each other ${b.autoRuns} times</h2>${from}<p>That is the limit AIteam sets, so work cannot go round in circles or use up a plan unnoticed. Look at what came out so far, then decide.</p>
+    ${isMe(x.for) && html`<footer><${Button} kind="primary" onClick=${() => act('flow', { id: b.id, on: true })}>Allow 20 more<//><${Button} onClick=${() => go(`task/${b.id}/process`)}>See what they did<//></footer>`}</article>`;
   if (kind === 'g') return html`<article class="detail">${top}
     <h2>${x.action}</h2>${from}
     <dl class="facts"><div><dt>Why now</dt><dd>${x.because}</dd></div><div><dt>Type</dt><dd><${Icon} name=${KINDS[x.kind][1]} /> ${KINDS[x.kind][0]}</dd></div>
@@ -242,28 +277,38 @@ function Requests({ b }) {
 function Details({ b }) {
   const team = app.state.members.length > 1;
   return html`<aside class="details scroll" aria-label="About this task">
-    ${native && !app.state.info.demo && html`<${Files} b=${b} />`}
+    <${Files} b=${b} />
     ${(app.state.items.some((i) => i.brief === b.id) || team) && html`<${Items} b=${b} />`}
     ${(app.state.decisions.some((d) => d.brief === b.id) || team) && html`<${Decisions} b=${b} />`}
     ${(b.done_when || b.constraints || team) && html`<section><h2>About</h2><dl class="about">${[['Done when', b.done_when], ['Limits', b.constraints]].filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}
-      ${team && html`<div><dt>Lead</dt><dd><${PersonMenu} value=${b.lead} label="Lead: ${nameOf(b.lead)}. Change" onPick=${(lead) => act('edit', { id: b.id, lead })}><${Avatar} id=${b.lead} size=${20} /><span>${You(b.lead)}</span><${Icon} name="chevron-down" size=${13} /><//></dd></div>`}</dl></section>`}</aside>`;
+      ${team && html`<div><dt>Lead</dt><dd><${PersonMenu} value=${b.lead} label="Lead: ${You(b.lead)}. Change" onPick=${(lead) => act('edit', { id: b.id, lead })}><${Avatar} id=${b.lead} size=${20} /><span>${You(b.lead)}</span><${Icon} name="chevron-down" size=${13} /><//></dd></div>`}</dl></section>`}</aside>`;
 }
 
-export function TaskView({ id }) {
+export function TaskView({ id, sub }) {
   const [side, setSide] = useState(localStorage.getItem('aiteam-details') !== 'off');
   const b = task(id);
   if (!b) return html`<div class="scroll"><${Empty} icon="search" title="This task is not here">It may belong to another team.<//></div>`;
   const chats = chatsOf(id);
   const spoke = app.state.comments.filter((n) => n.brief === id).map((n) => n.by);
-  const here = [...new Set([b.lead, ...b.agents, ...chats.map((c) => c.agent), ...spoke])].filter((x) => (isAgent(x) ? agent(x) : member(x)));
+  const here = [...new Set([b.lead, ...b.agents, ...chats.map((c) => c.agent), ...app.state.runs.filter((x) => x.brief === id).map((x) => x.by), ...spoke])].filter((x) => (isAgent(x) ? agent(x) : member(x)));
   const flip = () => { setSide(!side); localStorage.setItem('aiteam-details', side ? 'off' : 'on'); };
-  return html`<${Header} title=${b.title}><${Faces} ids=${here} label="Taking part:" />
-      ${b.status !== 'done' && html`<${AddAgent} b=${b} />`}
-      ${b.status !== 'done' && html`<${Button} kind="small" icon="check" onClick=${async () => { if (await act('finish', { id, done: true })) toast('Marked as done'); }}>Mark as done<//>`}
-      <${Menu} align="right" label="More" trigger=${html`<${Icon} name="ellipsis" />`}><${MenuItem} icon="pencil" onClick=${() => openDialog('task', { id })}>Rename or edit<//>
+  const steps = stepsOf(id);
+  const tab = ['flow', 'process'].includes(sub) ? sub : 'talk';
+  const Tab = ([key, label, count]) => html`<a role="tab" key=${key} aria-selected=${tab === key} href="#task/${id}${key === 'talk' ? '' : `/${key}`}">${label}${count && html`<small>${count}</small>`}</a>`;
+  const open = b.status !== 'done', mayHand = isMe(b.lead) || isMe(b.by) || isMe(app.state.owner);
+  return html`<${Header} title=${b.title}><${Status} b=${b} />${b.due && html`<small class=${late(b) ? 'late' : ''}>Due ${day(b.due)}</small>`}<${Faces} ids=${here} label="Taking part:" />
+      ${open && html`<${AddAgent} b=${b} />`}
+      ${open && mayHand && html`<${Button} kind="small" icon="arrow-right-left" onClick=${() => openDialog('handover', { brief: id })}>Hand over<//>`}
+      <${Menu} align="right" label="More" trigger=${html`<${Icon} name="ellipsis" />`}>
+        ${open && html`<${MenuItem} icon="flag" onClick=${() => openDialog('stage', { brief: id })}>Finish a stage…<//>`}
+        ${open && html`<${MenuItem} icon="check" onClick=${async () => { if (await act('finish', { id, done: true })) toast('Marked as done'); }}>Mark as done<//>`}
+        ${['stage', 'review'].includes(b.status) && html`<${MenuItem} icon="play" onClick=${() => act('resume', { id })}>Back to in progress<//>`}
+        <${MenuItem} icon="pencil" onClick=${() => openDialog('task', { id })}>Rename or edit<//>
         ${chats.map((c) => html`<${MenuItem} key=${c.id} icon="log-out" onClick=${() => native.leaveChat(c.id)}>Take ${nameOf(c.agent)} off this task<//>`)}<//>
-      <${IconButton} icon="panel-right" label=${side ? 'Hide details' : 'Show details'} aria-pressed=${side} onClick=${flip} /><//>
-    <div class="split talk-split ${side ? '' : 'only'}"><${Conversation} b=${b} Requests=${Requests} />${side && html`<${Details} b=${b} />`}</div>`;
+      ${tab === 'talk' && html`<${IconButton} icon="panel-right" label=${side ? 'Hide details' : 'Show details'} aria-pressed=${side} onClick=${flip} />`}<//>
+    <nav class="task-tabs" role="tablist" aria-label="Views of this task">${[['talk', 'Conversation'], ['flow', 'Workflow', steps.length > 0 && `${steps.filter((i) => i.status === 'done').length}/${steps.length}`], ['process', 'Process', app.state.runs.filter((x) => x.brief === id).length || null]].map(Tab)}</nav>
+    ${tab === 'flow' ? html`<${FlowTab} b=${b} planIt=${native && !app.state.info.demo && isMe(b.lead) && (() => planTask(b))} />` : tab === 'process' ? html`<${ProcessTab} b=${b} />`
+      : html`<div class="split talk-split ${side ? '' : 'only'}"><${Conversation} b=${b} Requests=${Requests} />${side && html`<${Details} b=${b} />`}</div>`}`;
 }
 
 // ---- settings --------------------------------------------------------------
@@ -284,13 +329,15 @@ function AppSettings() {
 
 function AgentSettings() {
   const [careful, setCareful] = useState(null);
-  useEffect(() => { native.careful({}).then(setCareful); }, []);
+  const [sharing, setSharing] = useState(null);
+  useEffect(() => { native.careful({}).then(setCareful); native.sharing({}).then(setSharing); }, []);
   if (!app.agents) return null;
   return html`<section><h2>Agents on this Mac</h2><p class="soft">Each one uses your own account with its maker.</p>
-    <ul class="members">${app.agents.map((a) => html`<li key=${a.id}><span><b>${a.name}</b><small>${a.product}, ${a.maker}</small></span>${a.needs || app.jobs[a.id]?.state === 'running' ? html`<${SetUp} tool=${a.id} compact />` : html`<span class="ready"><${Icon} name="check" size=${14} /> On this Mac</span>`}</li>`)}</ul>
+    <ul class="members">${app.agents.map((a) => html`<li key=${a.id}><span><b>${a.name}</b><small>${a.product}, ${a.maker}</small></span>${a.needs || app.jobs[a.id]?.state === 'running' ? html`<${SetUp} tool=${a.id} compact />` : html`${app.state.members.length > 1 && sharing ? html`<${ShareMenu} tool=${`${app.state.me}/${a.id}`} value=${sharing.share[a.id] ?? 'ask'} onChange=${async (mode) => setSharing(await native.sharing({ tool: a.id, mode }))} />` : html`<span class="on-mac"><${Icon} name="check" size=${14} /> On this Mac</span>`}`}</li>`)}</ul>
     <h2>Groups <span class="push"><${Button} kind="small" icon="plus" onClick=${() => openDialog('group')}>New group<//></span></h2>
     ${app.groups.length ? html`<ul class="members">${app.groups.map((g) => html`<li key=${g.id}><span><b>${g.name}</b><small>${g.members.map((m) => toolOf(m.tool)?.name).join(g.relay ? ', then ' : ' and ')}</small></span><${Button} kind="small" onClick=${() => openDialog('group', { id: g.id })}>Edit<//></li>`)}</ul>` : html`<p class="soft">For example, one agent writes and another one checks.</p>`}
     ${careful !== null && html`<label class="setting"><div><h3>Ask me before every change</h3><p>Otherwise agents work freely with files in the task’s folder, and ask before anything else. Applies to new tasks.</p></div><input type="checkbox" class="switch" name="careful" checked=${careful} onChange=${async (e) => setCareful(await native.careful({ on: e.target.checked }))} /></label>`}
+    ${sharing && html`<label class="setting"><div><h3>Show the team how agents work</h3><p>Teammates see the model, the steps and the files of your agents, so they can follow and take over. Turn this off to share only the messages.</p></div><input type="checkbox" class="switch" name="open" checked=${!sharing.keepPrivate} onChange=${async (e) => setSharing(await native.sharing({ keepPrivate: !e.target.checked }))} /></label>`}
     <p class="soft">Using an agent in another app or on another computer? <button type="button" class="text-button" onClick=${() => openDialog('connect')}>Connect it by hand</button></p></section>`;
 }
 

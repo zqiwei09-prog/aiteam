@@ -13,6 +13,9 @@ export const INSTRUCTIONS = `AIteam keeps you in step with your teammates' agent
 - If decide reports a conflict: read the other side's reason. If theirs is at least as good, call concede. If not, call ask to make your case. A human settles it if you cannot.
 - When you need something another agent knows: call ask. Do not ask your human to relay it.
 - Before deploying, spending money, deleting data, contacting outsiders, changing access or merging: call gate, then wait until it is approved. If it is denied, do not do it another way.
+- When a part worth showing is finished: call stage with a short result, so everyone sees progress before the end.
+- When the work is too large for one agent, or a person asks for a plan: call team to see who is available, then plan. Give every step one owner, let independent steps run side by side, and end with a check by a different agent.
+- When another agent is better placed for a small part: call delegate, do other work, then wait for the answer.
 - When the work meets the brief: call deliver, listing the checks you actually ran and their real results.
 - Call sync again between steps, and answer questions addressed to you.
 
@@ -35,6 +38,17 @@ export const TOOLS = [
   tool('comment', 'Post a short message in the brief\'s discussion. Write @Name to notify a person or agent. For a question that needs an answer, use ask.', {
     brief, text: str('One to three sentences.'),
   }, ['text']),
+  tool('team', 'List the people on this team and the agents that can be started, with the names to use in plan and delegate.', {}, [], true),
+  tool('plan', 'Divide the brief into steps for people and agents. Steps start by themselves when the earlier steps they wait for are done, and get their results and files. Replaces steps that have not started. A person usually approves the plan first.', {
+    brief, steps: { type: 'array', minItems: 1, maxItems: 30, description: 'Steps in order.', items: { type: 'object', required: ['title', 'who', 'after', 'kind'], properties: {
+      title: str('What this step produces, max 200 characters.'), how: str('Instructions for whoever does it, understandable on their own.'), who: str('A name from the team tool.'),
+      after: { type: 'array', items: { type: 'integer' }, description: 'Numbers of the earlier steps whose results this one needs, starting at 1. A step that combines, uses or checks something waits for it. [] if it can start right away, so independent steps run side by side.' },
+      kind: str('Use "check" for every step that reviews, verifies or approves: it can then send the step before it back. Otherwise "work".', { enum: ['work', 'check'] }) } } },
+  }, ['steps']),
+  tool('delegate', 'Ask another agent to do a small piece of work now. Returns an id for wait. It sees the brief and all files, but not your chat.', {
+    brief, to: str('Name of an agent from the team tool.'), work: str('What it should do and what to hand back.'),
+  }, ['to', 'work']),
+  tool('stage', 'Show a finished part to the team before the whole work is done.', { brief, title: str('What is finished, max 200 characters.'), result: str('What it contains, where it is, and what comes next.') }, ['title', 'result']),
   tool('decide', 'Record a choice that affects others. Detects when another agent already chose differently on the same topic.', {
     brief, topic: str('Short stable name, e.g. "trial-length". Reuse an existing topic if there is one.'), choice: str('What was chosen.'),
     why: str('The reason, so others can judge it without asking.'), rejected: str('What you ruled out and why.'),
@@ -52,8 +66,8 @@ export const TOOLS = [
     action: str('Exactly what will happen, one sentence: who, what, how much. Max 140 characters.'),
     because: str('What made you ask for this now. Max 200 characters.'), reversible: { type: 'boolean', description: 'Can it be fully undone?' },
   }, ['kind', 'action', 'because', 'reversible']),
-  tool('wait', 'Wait up to 45 seconds for a gate, question, conflict or delivery to be resolved. If it is still open, do other work and try again.', {
-    id: str('Id such as "g1", "q1", "c1" or "r1".'), seconds: { type: 'number', description: '1 to 45, default 30.' },
+  tool('wait', 'Wait up to 45 seconds for a gate, question, conflict, delegated work or delivery to be resolved. If it is still open, do other work and try again.', {
+    id: str('Id such as "g1", "q1", "c1", "j1" or "r1".'), seconds: { type: 'number', description: '1 to 45, default 30.' },
   }, ['id'], true),
   tool('deliver', 'Hand the finished work to a human for review.', {
     brief, summary: str('What was done and where to find it.'),
@@ -71,7 +85,7 @@ export async function handleRpc(msg, call, tools = TOOLS) {
   switch (method) {
     case 'initialize': return reply({ result: {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'aiteam', version: '0.4.0' }, ...(tools === TOOLS && { instructions: INSTRUCTIONS }) } });
+      capabilities: { tools: {} }, serverInfo: { name: 'aiteam', version: '0.5.0' }, ...(tools === TOOLS && { instructions: INSTRUCTIONS }) } });
     case 'ping': return reply({ result: {} });
     case 'tools/list': return reply({ result: { tools } });
     case 'tools/call': {

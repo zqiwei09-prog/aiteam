@@ -12,7 +12,7 @@ const on = (name) => (listener) => { ipcRenderer.on(name, (_, value) => listener
 contextBridge.exposeInMainWorld('aiteam', {
   local,
   ...Object.fromEntries(['createTeam', 'joinTeam', 'switchTeam', 'newTeam', 'leaveTeam', 'teamName', 'badge', 'notify', 'openDemo', 'settings', 'checkForUpdate', 'installUpdate', 'openDownloads',
-    'agents', 'installAgent', 'signInAgent', 'cancelSetup', 'setupScreen', 'setupCode', 'retrySetup', 'chats', 'startWork', 'say', 'answerAsk', 'stopChat', 'retryChat', 'leaveChat', 'careful', 'groups',
+    'agents', 'installAgent', 'signInAgent', 'cancelSetup', 'setupScreen', 'setupCode', 'retrySetup', 'chats', 'startWork', 'say', 'answerAsk', 'sharing', 'allowJob', 'addFiles', 'pullTask', 'previewShared', 'revealShared', 'stopChat', 'retryChat', 'leaveChat', 'careful', 'groups',
     'pickFiles', 'pickFolder', 'usePicked', 'forgetPicked', 'files', 'previewFile', 'openFile', 'showFolder', 'openLink'].map((n) => [n, ask(n)])),
   onUpdate: on('update'), onTeams: on('teams'), onInvite: on('invite'), onGo: on('go'),
   /** Files dropped or pasted into the window. The page never learns or chooses a path itself. */

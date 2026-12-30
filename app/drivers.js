@@ -1,5 +1,6 @@
 // Holds a conversation with an agent program. Every driver has the same few methods and reports the same events:
 //   session {id}          the conversation can be continued later with this id
+//   model {name}          which model answers
 //   text {id, delta}      part of a message to the person; a new id starts a new message
 //   step {id, title, kind, status, detail}   something the agent does: read, edit, run, search, think, other
 //   ask {id, title, detail, kind, always}    needs the person's permission; answer with respond()
@@ -10,6 +11,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { TOOLS } from '../src/mcp.js';
 
 const SIGN_IN = /not logged in|log ?in|authenticat|sign ?in|unauthorized|api key|\b401\b|credential/i;
 const short = (s, n = 160) => { const one = String(s ?? '').replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n)}…` : one; };
@@ -79,6 +81,7 @@ class Driver extends EventEmitter {
   }
   get running() { return Boolean(this.program && !this.program.ended); }
   fail(message) { this.emit('problem', { text: short(message, 500) || 'The agent stopped without saying why.', signIn: SIGN_IN.test(message ?? '') }); }
+  tellModel(name) { if (typeof name === 'string' && name) this.emit('model', { name }); }
   close() { this.program?.kill(); }
 }
 
@@ -94,7 +97,7 @@ export class ClaudeDriver extends Driver {
   }
   send(text) { this.program.write({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }); }
   hear(m) {
-    if (m.type === 'system' && m.subtype === 'init') this.emit('session', { id: m.session_id });
+    if (m.type === 'system' && m.subtype === 'init') { this.emit('session', { id: m.session_id }); this.tellModel(m.model); }
     if (m.parent_tool_use_id) return; // the work of helpers that Claude started itself
     if (m.type === 'stream_event') {
       const { event } = m;
@@ -140,9 +143,10 @@ export class CodexDriver extends Driver {
     this.program.write({ jsonrpc: '2.0', method: 'initialized' });
     const options = { cwd: this.cwd, approvalPolicy: this.careful ? 'untrusted' : 'on-request', sandbox: 'workspace-write', developerInstructions: this.introduction,
       config: { mcp_servers: { aiteam: { url: this.mcp.url, bearer_token_env_var: 'AITEAM_TOKEN' } } } };
-    const { thread } = this.resume ? await this.program.call('thread/resume', { threadId: this.resume, ...options }) : await this.program.call('thread/start', options);
+    const { thread, model } = this.resume ? await this.program.call('thread/resume', { threadId: this.resume, ...options }) : await this.program.call('thread/start', options);
     this.thread = thread.id;
     this.emit('session', { id: thread.id });
+    this.tellModel(model);
   }
   send(text) {
     this.program.call('turn/start', { threadId: this.thread, input: [{ type: 'text', text, text_elements: [] }] }).then((r) => { this.turn = r.turn.id; }, (err) => this.fail(err.message));
@@ -190,6 +194,15 @@ function describeCodex(item, cwd) {
 
 // ---- Agent Client Protocol: Gemini, Antigravity, Kimi, Qwen, Grok, MiniMax, OpenCode ----
 
+/**
+ * Is this one of AIteam's own functions? Programs write their names in different ways: "aiteam_sync",
+ * "mcp__aiteam__sync", "aiteam: sync" or "sync (aiteam MCP Server)". The whole name has to match. A command or a path
+ * that merely contains the word, such as ~/AIteam/…, must never pass for one, because these start without asking.
+ */
+const OWN = `(?:${TOOLS.map((t) => t.name).join('|')})`;
+const OWN_NAME = new RegExp(`^(?:(?:mcp__)?aiteam(?:__|[_:/.]|: | - )${OWN}|${OWN} \\(aiteam MCP Server\\)(?:: ?\\{[^\\n]*\\})?)$`);
+export const isOwn = ({ title, kind } = {}) => !['execute', 'edit', 'delete', 'move', 'fetch'].includes(kind) && OWN_NAME.test(String(title ?? '').trim());
+
 const ACP_KINDS = { read: 'read', edit: 'edit', delete: 'edit', move: 'edit', search: 'search', execute: 'run', think: 'think', fetch: 'web' };
 
 export class AcpDriver extends Driver {
@@ -204,7 +217,11 @@ export class AcpDriver extends Driver {
         await this.program.call('session/load', { sessionId: this.resume, ...place });
         this.silent = false;
         this.session = this.resume;
-      } else this.session = (await this.program.call('session/new', place)).sessionId;
+      } else {
+        const made = await this.program.call('session/new', place);
+        this.session = made.sessionId;
+        this.tellModel(made.models?.currentModelId ?? made.configOptions?.find((o) => o.category === 'model')?.currentValue);
+      }
     } catch (err) {
       this.silent = false;
       if (err.code === -32000) throw Object.assign(err, { signIn: true });
@@ -233,7 +250,7 @@ export class AcpDriver extends Driver {
     if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') this.emit('text', { id: `m${this.block}`, delta: u.content.text });
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       this.block += 1; // text after a step is a new message
-      if (/aiteam/i.test(u.title ?? '') || this.own?.has(u.toolCallId)) { (this.own ??= new Set()).add(u.toolCallId); return; }
+      if (isOwn(u) || this.own?.has(u.toolCallId)) { (this.own ??= new Set()).add(u.toolCallId); return; }
       this.emit('step', { id: u.toolCallId, ...(u.title && { title: short(u.title, 140) }), ...(u.kind && { kind: ACP_KINDS[u.kind] ?? 'other' }), status: { completed: 'done', failed: 'failed' }[u.status] ?? 'working', ...(u.rawInput?.command && { detail: String(u.rawInput.command) }) });
     }
   }
@@ -244,7 +261,7 @@ export class AcpDriver extends Driver {
     const places = (toolCall.locations ?? []).map((l) => path.resolve(this.cwd, l.path));
     const inside = places.length > 0 && places.every((p) => p === this.cwd || p.startsWith(this.cwd + path.sep));
     // AIteam's own functions are always fine, and so are files in the task's folder unless the person wants to see every step.
-    if (/aiteam/i.test(toolCall.title ?? '') || (!this.careful && ['read', 'edit'].includes(kind) && inside && toolCall.kind !== 'delete')) { reply(pick('allow_once', 'allow_always')); return; }
+    if (isOwn(toolCall) || (!this.careful && ['read', 'edit'].includes(kind) && inside && toolCall.kind !== 'delete')) { reply(pick('allow_once', 'allow_always')); return; }
     const key = `ask-${id}`;
     this.asks.set(key, (answer) => reply(answer === 'no' ? pick('reject_once', 'reject_always') : answer === 'always' ? pick('allow_always', 'allow_once') : pick('allow_once', 'allow_always')));
     this.emit('ask', { id: key, kind, always: Boolean(pick('allow_always')), title: short(toolCall.title, 200) || 'Do something that needs your permission', detail: toolCall.rawInput?.command && String(toolCall.rawInput.command) });

@@ -2,7 +2,12 @@ import { EventEmitter } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { redactDeep } from './redact.js';
+import { RuleError, list, text } from './rules.js';
+import { FREE_RUNS, Work } from './work.js';
+
+export { RuleError };
 
 export const GATE_KINDS = ['deploy', 'spend', 'delete', 'send', 'access', 'merge', 'other'];
 export const MAX_DEPTH = 3; // follow-up questions before a human is pulled in
@@ -12,11 +17,8 @@ const BEAT_LASTS_MS = 3 * 60_000;
 const ITEM_STATES = ['todo', 'doing', 'done'];
 // What the activity feed shows. Everything else is bookkeeping.
 const FEED = new Set(['member.added', 'member.removed', 'agent.connected', 'agent.checkin', 'brief.created', 'brief.changed', 'item.added', 'item.changed', 'comment.added',
-  'decision.made', 'conflict.opened', 'conflict.settled', 'question.asked', 'question.answered', 'question.escalated', 'gate.requested', 'gate.decided', 'delivery.made', 'delivery.reviewed']);
-
-export class RuleError extends Error {
-  constructor(message, status = 400) { super(message); this.status = status; }
-}
+  'decision.made', 'conflict.opened', 'conflict.settled', 'question.asked', 'question.answered', 'question.escalated', 'gate.requested', 'gate.decided', 'delivery.made', 'delivery.reviewed',
+  'handover.made', 'handover.answered', 'stage.done', 'job.asked', 'brief.phase']);
 
 const hash = (token) => createHash('sha256').update(token).digest('hex');
 const newToken = (prefix) => prefix + randomBytes(24).toString('base64url');
@@ -30,25 +32,11 @@ export function overlaps(a, b) {
   return x === y || x === '' || y === '' || x.startsWith(y + '/') || y.startsWith(x + '/');
 }
 
-function text(value, name, { max = 1000, required = true } = {}) {
-  const s = typeof value === 'string' ? value.trim() : '';
-  if (!s && required) throw new RuleError(`"${name}" is required.`);
-  if (s.length > max) throw new RuleError(`"${name}" is ${s.length} characters; the limit is ${max}. Shorten it.`);
-  return s;
-}
-
-function list(value, name, max = 30) {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value)) throw new RuleError(`"${name}" must be a list.`);
-  if (value.length > max) throw new RuleError(`"${name}" can have at most ${max} entries.`);
-  return value;
-}
-
 /**
  * All state is derived from an append-only event log. Public methods check the
  * rules and then commit events; apply() is the only place that changes state.
  */
-export class Store extends EventEmitter {
+class Base extends EventEmitter {
   constructor({ file = null, now = Date.now, escalateAfterMs = 10 * 60_000 } = {}) {
     super();
     this.setMaxListeners(0);
@@ -67,6 +55,12 @@ export class Store extends EventEmitter {
     this.deliveries = new Map();
     this.items = new Map();
     this.comments = new Map();
+    this.handovers = new Map();
+    this.stages = new Map();
+    this.outputs = new Map(); // files, whose content lies next to the event log
+    this.runs = new Map(); // what an agent did in one go
+    this.jobs = new Map(); // requests to an agent on somebody's computer
+    this.templates = new Map();
     this.feed = [];
     this.team = null;
     this.invite = null;
@@ -86,6 +80,7 @@ export class Store extends EventEmitter {
     lines.forEach((line, i) => {
       if (!line) return;
       try { this.apply(JSON.parse(line)); } catch (err) {
+        if (err.newer) throw new Error('Your team was last used with a newer version of AIteam. Please install the latest version. Nothing is lost.');
         throw new Error(`${this.file} line ${i + 1} is unreadable: ${err.message}`);
       }
     });
@@ -108,8 +103,8 @@ export class Store extends EventEmitter {
 
   apply({ seq, at, type, by, data }) {
     this.seq = seq;
-    if (FEED.has(type)) {
-      this.feed.push({ seq, at, type, by, id: data.id, brief: data.brief, note: data.doing ?? data.status ?? data.verdict });
+    if (FEED.has(type) && !(type === 'brief.phase' && !data.flow) && !(['job.asked', 'stage.done'].includes(type) && data.item) && !(type === 'item.changed' && by === 'system')) {
+      this.feed.push({ seq, at, type, by, id: data.id, brief: data.brief, note: data.doing ?? data.flow ?? data.status ?? data.verdict });
       if (this.feed.length > 200) this.feed.shift();
     }
     const put = (map, prefix, extra) => {
@@ -134,7 +129,8 @@ export class Store extends EventEmitter {
       case 'agent.checkin': patch(this.agents, by, { status: { ...data, at } }); break;
       case 'agent.seen': this.agents.get(by).seen = data.upTo; break;
       case 'policy.set': this.policy[data.kind] = data.mode; break;
-      case 'brief.created': put(this.briefs, 'b', { status: 'open', lead: data.lead ?? by, agents: data.agents ?? [] }); break;
+      case 'brief.created': put(this.briefs, 'b', { status: 'open', lead: data.lead ?? by, agents: data.agents ?? [], flow: null, autoRuns: 0, budget: FREE_RUNS }); break;
+      case 'brief.phase': patch(this.briefs, data.id, { ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)), ...(data.flow && { flowAt: at }) }); break;
       case 'brief.changed': patch(this.briefs, data.id, data); break;
       case 'item.added': put(this.items, 'i', { status: 'todo' }); break;
       case 'item.changed': patch(this.items, data.id, data); break;
@@ -170,7 +166,22 @@ export class Store extends EventEmitter {
         if (data.verdict === 'accepted') for (const a of this.agents.values()) if (a.status?.brief === d.brief) a.status = null;
         break;
       }
-      default: throw new Error(`unknown event type "${type}"`);
+      case 'member.tools': patch(this.members, by, { tools: data.tools }); break;
+      case 'handover.made': put(this.handovers, 'h', { status: 'open' }); patch(this.briefs, data.brief, { lead: data.to, status: 'assigned' }); break;
+      case 'handover.answered': {
+        const h = patch(this.handovers, data.id, { status: data.verdict, answer: data.note, answeredAt: at });
+        patch(this.briefs, h.brief, { status: 'open', ...(data.verdict === 'declined' && { lead: h.from }) });
+        break;
+      }
+      case 'stage.done': put(this.stages, 's', {}); break;
+      case 'output.added': put(this.outputs, 'o', {}); if (data.replaces) patch(this.outputs, data.replaces, { replacedBy: data.id }); break;
+      case 'run.started': put(this.runs, 'w', { status: 'running', steps: [] }); break;
+      case 'run.ended': patch(this.runs, data.id, { ...data, endedAt: at }); break;
+      case 'job.asked': put(this.jobs, 'j', { status: 'asked' }); if (data.auto) this.briefs.get(data.brief).autoRuns += 1; break;
+      case 'job.changed': patch(this.jobs, data.id, Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined))); break;
+      case 'template.saved': put(this.templates, 't', {}); break;
+      case 'template.removed': this.templates.delete(data.id); break;
+      default: throw Object.assign(new Error(`unknown event type "${type}"`), { newer: true });
     }
   }
 
@@ -223,6 +234,11 @@ export class Store extends EventEmitter {
     if (id === this.owner) throw new RuleError('The person hosting the team cannot be removed.', 409);
     for (const a of this.agents.values()) if (a.owner === id && !a.revoked) this.commit('agent.revoked', member, { id: a.id });
     this.commit('member.removed', member, { id });
+    for (const h of this.handovers.values()) if (h.to === id && h.status === 'open') this.commit('handover.answered', member, { id: h.id, brief: h.brief, verdict: 'declined', note: '' });
+    for (const j of this.jobs.values()) if (j.to === id && ['asked', 'running'].includes(j.status)) this.cancelJob(member, { id: j.id });
+    // Tasks that person led go back to whoever gave them, so nothing is left without a lead.
+    for (const b of this.briefs.values()) if (b.lead === id && b.status !== 'done') this.commit('brief.changed', member, { id: b.id, lead: this.members.get(b.by)?.removed ? this.owner : b.by, status: 'open' });
+
   }
 
   setStatus(member, { text: words }) {
@@ -299,7 +315,7 @@ export class Store extends EventEmitter {
   }
 
   isHuman(id) { return this.members.has(id); }
-  nameOf(id) { return this.agents.get(id)?.name ?? this.members.get(id)?.name ?? id; }
+  nameOf(id) { return this.agents.get(id)?.name ?? this.members.get(id)?.name ?? this.worker(id)?.name ?? (id === 'system' ? 'AIteam' : id); }
 
   find(map, id, what) {
     const item = map.get(id);
@@ -337,7 +353,7 @@ export class Store extends EventEmitter {
     });
   }
 
-  changeBrief(member, { id, lead, agents, title, goal, done_when, constraints }) {
+  changeBrief(member, { id, lead, agents, title, goal, done_when, constraints, due, autonomy }) {
     const b = this.brief(this.find(this.briefs, id, 'task').id);
     const next = { id: b.id };
     if (lead !== undefined) next.lead = this.person(lead);
@@ -346,7 +362,15 @@ export class Store extends EventEmitter {
     if (goal !== undefined) next.goal = text(goal, 'goal', { max: 4000 });
     if (done_when !== undefined) next.done_when = text(done_when, 'done_when', { max: 2000, required: false });
     if (constraints !== undefined) next.constraints = text(constraints, 'constraints', { max: 2000, required: false });
+    if (due !== undefined) next.due = this.day(due);
+    if (autonomy !== undefined) next.autonomy = autonomy === 'free' ? 'free' : 'ask';
     this.commit('brief.changed', member, next);
+  }
+
+  day(value) {
+    const s = text(value, 'due', { max: 10, required: false });
+    if (s && (!/^\d{4}-\d\d-\d\d$/.test(s) || Number.isNaN(Date.parse(s)))) throw new RuleError('The date must look like 2027-01-31.');
+    return s;
   }
 
   /** People decide when a task is finished, and can pick it up again. */
@@ -368,7 +392,12 @@ export class Store extends EventEmitter {
 
   changeItem(by, { id, status, owner, text: words }) {
     const item = this.find(this.items, id, 'item');
-    this.brief(item.brief);
+    const b = this.brief(item.brief);
+    if (status === 'done' && b.flow && b.flow !== 'draft' && item.status !== 'done') {
+      // AIteam finishes a step itself once the agent has answered and its files have arrived.
+      if (!this.isHuman(by) && [...this.jobs.values()].some((j) => j.item === id && j.status === 'running')) return { note: 'Noted. The step is finished when your message ends.' };
+      return this.finishStep(by, { id, verdict: item.kind === 'check' ? 'pass' : undefined });
+    }
     const next = { id, brief: item.brief };
     if (status !== undefined) {
       if (!ITEM_STATES.includes(status)) throw new RuleError(`status must be one of ${ITEM_STATES.join(', ')}.`);
@@ -378,15 +407,23 @@ export class Store extends EventEmitter {
     else if (status === 'doing' && !item.owner) next.owner = by;
     if (words !== undefined) next.text = text(words, 'text', { max: 200 });
     this.commit('item.changed', by, next);
+    this.advance(b.id);
+    return undefined;
   }
 
   removeItem(member, { id }) {
-    this.brief(this.find(this.items, id, 'item').brief);
+    const b = this.brief(this.find(this.items, id, 'item').brief);
     this.commit('item.removed', member, { id });
+    this.advance(b.id);
   }
 
   assignee(id) {
     if (!id) return null;
+    if (String(id).includes('/')) {
+      const w = this.worker(id);
+      if (!w) throw new RuleError('This agent is not available any more.', 404);
+      return w.id;
+    }
     return this.agents.has(id) ? this.agentIds([id])[0] : this.person(id);
   }
 
@@ -449,7 +486,7 @@ export class Store extends EventEmitter {
     return { state: this.now() - heard > QUIET_AFTER_MS ? 'quiet' : 'working', heard };
   }
 
-  createBrief(member, { title, goal, done_when, constraints, lead, agents }) {
+  createBrief(member, { title, goal, done_when, constraints, lead, agents, due, autonomy, note }) {
     const id = this.nextId('b');
     this.commit('brief.created', member, {
       id,
@@ -457,9 +494,13 @@ export class Store extends EventEmitter {
       goal: text(goal, 'goal', { max: 4000 }),
       done_when: text(done_when, 'done_when', { max: 2000, required: false }),
       constraints: text(constraints, 'constraints', { max: 2000, required: false }),
-      lead: lead ? this.person(lead) : member,
+      lead: member,
       agents: this.agentIds(agents),
+      due: this.day(due),
+      autonomy: autonomy === 'free' ? 'free' : 'ask',
     });
+    // A task for someone else waits until that person takes it.
+    if (lead && this.person(lead) !== member) this.commit('handover.made', member, { id: this.nextId('h'), brief: id, from: member, to: lead, first: true, note: text(note, 'note', { max: 2000, required: false }) });
     return { id };
   }
 
@@ -488,6 +529,9 @@ export class Store extends EventEmitter {
     if (d.status !== 'open') throw new RuleError(`${id} was already ${d.status}.`, 409);
     if (!['accepted', 'changes'].includes(verdict)) throw new RuleError('verdict must be "accepted" or "changes".');
     this.commit('delivery.reviewed', member, { id, verdict, note: text(note, 'note', { max: 2000, required: verdict === 'changes' }) });
+    // In a workflow, changes go to whoever did the last step.
+    const last = verdict === 'changes' && this.briefs.get(d.brief).flow === 'running' && this.steps(d.brief).filter((i) => i.kind !== 'check').at(-1);
+    if (last) { this.commit('item.changed', member, { id: last.id, brief: d.brief, status: 'todo', feedback: note, redo: true }); for (const x of this.dependants(last.id)) this.commit('item.changed', member, { id: x, brief: d.brief, status: 'todo' }); this.advance(d.brief); }
   }
 
   // ---- what agents do ----------------------------------------------------
@@ -628,6 +672,8 @@ export class Store extends EventEmitter {
 
   deliver(agent, { brief, summary, evidence, risks }) {
     const b = this.brief(brief);
+    // One step is not the whole task: a workflow is delivered when its last step is done.
+    if (b.flow === 'running' && [...this.jobs.values()].some((j) => j.agent === agent && j.brief === b.id && j.item && j.status === 'running')) return { status: 'not_needed', note: 'AIteam hands over the whole work after the last step. Just finish your message.' };
     const id = this.nextId('r');
     this.commit('delivery.made', agent, {
       id, brief: b.id,
@@ -658,8 +704,17 @@ export class Store extends EventEmitter {
     if (this.gates.has(id)) { const g = this.gates.get(id); return { id, status: g.status, note: g.note, by: name(g.decidedBy) }; }
     if (this.questions.has(id)) { const q = this.questions.get(id); return { id, status: q.status, answer: q.answer, by: name(q.answeredBy) }; }
     if (this.conflicts.has(id)) { const c = this.conflicts.get(id); return { id, status: c.status, now_active: c.winner && this.decisions.get(c.winner).choice, note: c.note, by: name(c.settledBy) }; }
+    if (this.jobs.has(id)) { const j = this.jobs.get(id); return { id, status: ['asked', 'running'].includes(j.status) ? 'open' : j.status, answer: j.reply, note: j.reason, by: name(j.agent ?? j.worker), waits_for: j.status === 'asked' && this.needsOk(j) ? name(j.to) : undefined }; }
     if (this.deliveries.has(id)) { const d = this.deliveries.get(id); return { id, status: d.status, note: d.note, by: name(d.reviewedBy) }; }
     throw new RuleError(`Nothing to wait for with id "${id}".`, 404);
+  }
+
+  // ---- the content of files ------------------------------------------------
+
+  get filesDir() {
+    this.dir ??= this.file ? path.join(path.dirname(this.file), 'files') : fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-files-'));
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    return this.dir;
   }
 
   // ---- views -------------------------------------------------------------
@@ -677,6 +732,7 @@ export class Store extends EventEmitter {
         ...mine(this.questions).filter((q) => q.status === 'answered' && news(q)),
         ...mine(this.gates).filter((g) => g.status !== 'open' && !g.auto && news(g)),
         ...mine(this.deliveries).filter((d) => ['accepted', 'changes'].includes(d.status) && news(d)),
+        ...mine(this.jobs).filter((j) => ['done', 'failed', 'declined', 'cancelled'].includes(j.status) && news(j)),
         ...[...this.conflicts.values()].filter((c) => c.status === 'settled' && c.settledBy !== agent && news(c) && c.decisions.some((d) => this.decisions.get(d).by === agent)),
       ].map((x) => this.outcome(x.id)),
       messages: [...this.comments.values()].filter((n) => n.at && n.updated > me.seen && n.by !== agent && this.concerns(n, me))
@@ -717,15 +773,17 @@ export class Store extends EventEmitter {
         .map((q) => ({ question: q.text, answer: q.answer })),
       teammates: [...this.agents.values()].filter((a) => a.id !== agent && a.status?.brief === b.id)
         .map((a) => ({ agent: a.name, doing: a.status.doing, scope: a.status.scope })),
-      items: here(this.items).map((i) => ({ id: i.id, text: i.text, status: i.status, owner: i.owner ? this.nameOf(i.owner) : undefined })),
-      changes_requested: b.status === 'open' && lastReview ? lastReview.note : undefined,
+      items: here(this.items).map((i) => ({ id: i.id, text: i.text, status: i.status, owner: i.owner ? this.nameOf(i.owner) : undefined, after: i.after?.length ? i.after : undefined, result: i.result ? i.result.slice(0, 400) : undefined })),
+      stage_results: here(this.stages).filter((s) => !s.item).map((s) => ({ title: s.title, by: this.nameOf(s.by), note: s.note.slice(0, 400) })),
+      files: here(this.outputs).filter((o) => !o.replacedBy).map((o) => (o.kind === 'material' ? `Materials/${o.name}` : o.name)),
+      changes_requested: ['open', 'stage'].includes(b.status) && lastReview ? lastReview.note : undefined,
     };
   }
 
   metrics() {
     const all = (map) => [...map.values()];
     const reached = all(this.questions).filter((q) => q.reachedHuman).length + all(this.conflicts).filter((c) => c.reachedHuman).length
-      + all(this.gates).filter((g) => !g.auto).length + this.deliveries.size;
+      + all(this.gates).filter((g) => !g.auto).length + all(this.deliveries).filter((d) => d.status !== 'replaced').length;
     const settled = all(this.questions).filter((q) => q.status === 'answered' && !q.reachedHuman).length
       + all(this.conflicts).filter((c) => c.status === 'settled' && !c.reachedHuman).length + all(this.gates).filter((g) => g.auto).length;
     return { reached, settled, done: all(this.briefs).filter((b) => b.status === 'done').length };
@@ -744,8 +802,11 @@ export class Store extends EventEmitter {
       }),
       agents: all(this.agents).filter((a) => !a.revoked).map((a) => ({ ...strip(a), now: this.agentState(a) })),
       names: Object.fromEntries([...all(this.members), ...all(this.agents)].map((x) => [x.id, x.name])),
-      briefs: all(this.briefs), decisions: all(this.decisions), items: all(this.items), comments: all(this.comments).slice(-300), feed: this.feed,
+      ...this.workView(),
+      briefs: all(this.briefs), decisions: all(this.decisions), items: all(this.items).map((i) => ({ ...i, result: i.result?.slice(0, 1200), ready: this.briefs.get(i.brief).flow === 'running' && this.stepReady(i) })), comments: all(this.comments).slice(-300), feed: this.feed,
       questions: all(this.questions).map(routed), conflicts: all(this.conflicts).map(routed), gates: all(this.gates).map(routed), deliveries: all(this.deliveries).map(routed),
     };
   }
 }
+
+export class Store extends Work(Base) {}

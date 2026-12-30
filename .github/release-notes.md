@@ -1,6 +1,14 @@
 AIteam for Mac, an early prototype. Needs macOS 13 (Ventura) or later.
 
-**New in 0.4:** you just talk to it. Say what you need, drop in your files and press Return: the agent starts, asks with buttons, and shows the finished files under its answer. No terminal, no folders to pick. Missing agents are set up with one click, several agents can work as a group, and teammates see the same conversation. Your team and tasks from earlier versions are kept.
+**New in 0.5:** AIteam is now a workspace for the whole team.
+
+- Give tasks to teammates, with a status everyone sees, and hand them over with all files and history
+- See which model did what, step by step, with every stage result and file version
+- Build workflows that run over several people's computers, with checks that can send work back
+- Use teammates' agents, with their consent, and let agents plan and divide work themselves
+- A board with the whole team's progress
+
+**Security:** agents that use the Agent Client Protocol (Gemini, Antigravity, Kimi, Qwen, Grok, MiniMax, OpenCode) could run a command without asking when it mentioned the AIteam folder. This is fixed. Version 0.4 was never published, so no released version has this problem.
 
 - **Apple chip (M1 or later):** download the file ending in `arm64.dmg`
 - **Intel Mac:** download the file ending in `x64.dmg`. This version has not been tested on a real Intel Mac.

@@ -1,6 +1,6 @@
 // The conversations between the person on this Mac and their agents. A task has one folder and one thread;
 // each agent on it has a chat of its own behind that thread. Only this window can talk to these agents.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -8,15 +8,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { agentTool, introduction } from './agents.js';
 import { driverFor } from './drivers.js';
+import { call, download, upload } from './team.js';
 import { handleRpc } from '../src/mcp.js';
 
 const BEAT_MS = 60_000;
 const PATIENCE_MS = 24 * 3600_000; // how long a permission question may wait. Claude Code gives up after 5 minutes otherwise.
 const MAX_POST = 8000; // what the team's server accepts from an agent in one message
 const HIDDEN = new Set(['node_modules', '__pycache__', 'venv']);
+const MAX_SHARED = 100 * 1024 * 1024; // larger files stay on this Mac
+const TELL_MS = 1500; // how often the team hears about new steps
 
 const folderName = (title) => title.normalize('NFC').replace(/[/\\:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 60) || 'Task';
 const exists = (p) => fs.existsSync(p);
+/** Teammates see what an agent does, but not where things lie on this Mac or what the account is called. */
+export function forTeam(title, root) {
+  let out = title;
+  // Some programs leave out the first slash of a path.
+  const cut = (dir, to) => { for (const d of [dir, dir.slice(1)]) out = out.replaceAll(d, to); };
+  for (const dir of [root && fs.realpathSync(root), root].filter(Boolean)) { cut(`${dir}${path.sep}`, ''); cut(dir, 'the task folder'); }
+  cut(os.homedir(), '~');
+  return out.replace(/(^|[^\w~])\/?Users\/[^/\s]+/g, '$1~').replace(/\/?(?:private\/)?var\/folders\/\S+?\/T\//g, '');
+}
+const hashOf = async (at) => { const h = createHash('sha256'); for await (const part of fs.createReadStream(at)) h.update(part); return h.digest('hex'); };
 /** A name that is not taken yet: "Plan.pdf", "Plan 2.pdf", … */
 export function free(dir, name) {
   const { name: base, ext } = path.parse(name);
@@ -25,15 +38,17 @@ export function free(dir, name) {
 
 export class Chats extends EventEmitter {
   /** `team()` is the team on screen: { key, url, token, name }. `memory` keeps folders, chats and agent names. */
-  constructor({ dir, setup, team, memory, version, home = path.join(os.homedir(), 'AIteam') }) {
+  constructor({ dir, setup, team, teams, memory, version, home = path.join(os.homedir(), 'AIteam') }) {
     super();
-    Object.assign(this, { dir, setup, team, memory, version, home });
+    Object.assign(this, { dir, setup, team, teams, memory, version, home });
+    this.given = []; // files people added, which are not an agent's results
+    this.syncing = new Map(); // files are moved one task at a time
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.all = new Map();
     for (const c of memory.load().chats ?? []) this.all.set(c.id, this.wake({ ...c, state: 'idle', items: this.read(c.id), queue: [] }));
     this.reserved = new Set();
     this.relays = new Map(); // task key → a group that works one after another
-    this.timer = setInterval(() => { for (const c of this.all.values()) if (c.driver && Date.now() - (c.beatAt ?? 0) > BEAT_MS) this.beat(c); }, 10_000);
+    this.timer = setInterval(() => { for (const c of this.all.values()) if (c.driver && Date.now() - (c.beatAt ?? 0) > BEAT_MS) { this.beat(c); if (c.current) this.report(c); } }, 10_000);
     this.timer.unref();
     setup.on('job', (job) => { if (job.kind === 'signin' && job.state === 'done') this.signedIn(job.tool); });
     setup.on('method', (id) => this.signInByChat(id));
@@ -47,6 +62,7 @@ export class Chats extends EventEmitter {
       if (i.type === 'ask' && !i.answer) i.answer = 'gone';
       if (i.type === 'steps') for (const s of i.list) if (s.status === 'working') s.status = 'done';
     }
+    if (c.current?.job) c.current = null; // the request itself is answered by the runner
     if (!c.current) return c;
     if (c.items.at(-1)?.type === 'problem' && c.items.at(-1).signIn) c.state = 'signin';
     else if (c.items.at(-1)?.type !== 'problem') c.items.push({ id: `p${Date.now()}`, type: 'problem', at: Date.now(), text: 'AIteam was closed before this was finished.', signIn: false });
@@ -75,24 +91,22 @@ export class Chats extends EventEmitter {
 
   // ---- the team's side -----------------------------------------------------
 
-  async call(team, side, action, body, token = team.token) {
-    const res = await fetch(`${team.url}/api/${side}/${action}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
-    const out = await res.json();
-    if (!res.ok) throw Object.assign(new Error(out.error), { status: res.status });
-    return out;
-  }
+  call(team, side, action, body, token) { return call(team, side, action, body, token); }
   beat(c) {
     c.beatAt = Date.now();
-    const state = { starting: 'starting', working: 'working', asking: 'your_turn', signin: 'your_turn' }[c.state] ?? 'stopped';
+    // One agent can be on several tasks; the team sees the most important of them.
+    const states = [...this.all.values()].filter((x) => x.team === c.team && x.agent === c.agent).map((x) => ({ starting: 'starting', working: 'working', asking: 'your_turn', signin: 'your_turn' }[x.state] ?? 'stopped'));
+    const state = ['your_turn', 'working', 'starting'].find((x) => states.includes(x)) ?? 'stopped';
     this.call(this.server(c), 'agent', 'beat', { state }, c.token).catch(() => {}); // the team page only loses a detail
   }
   /** The team's address can change between starts; the agent's token cannot. */
-  server(c) { try { const now = this.team(); if (now.key === c.team) this.urls = { ...this.urls, [c.team]: now.url }; } catch { /* no team on screen */ } return { url: this.urls?.[c.team] ?? this.memory.load().urls?.[c.team] }; }
+  server(c) { return this.teamOf(c.team) ?? { url: this.memory.load().urls?.[c.team] }; }
+  teamOf(key) { try { const now = this.team(); if (now.key === key) return now; } catch { /* no team on screen */ } return this.teams?.().find((t) => t.key === key); }
 
-  /** A name of its own for each agent on a task, reused when it is free. */
+  /** Each kind of agent keeps one name for all tasks. Only a second one on the same task gets a number. */
   async identity(team, tool, owner, task) {
     const known = this.memory.load().identities?.[team.key] ?? [];
-    const busy = new Set([...this.all.values()].filter((c) => c.team === team.key).map((c) => c.agent));
+    const busy = new Set([...this.all.values()].filter((c) => c.team === team.key && c.task === task).map((c) => c.agent));
     for (const who of known.filter((k) => k.tool === tool.id && !busy.has(k.id) && !this.reserved.has(k.id))) {
       this.reserved.add(who.id);
       try { await this.call(team, 'agent', 'beat', { state: 'starting' }, who.token); return who; } catch (err) { this.reserved.delete(who.id); if (err.status !== 401) throw err; }
@@ -113,11 +127,11 @@ export class Chats extends EventEmitter {
 
   // ---- the task's folder ---------------------------------------------------
 
-  key(task) { return `${this.team().key}/${task}`; }
+  key(task, team = this.team().key) { return `${team}/${task}`; }
   /** Every task gets a folder in ~/AIteam, unless the person chose one of their own. */
-  folder(task, title) {
+  folder(task, title, team) {
     const { folders = {} } = this.memory.load();
-    const key = this.key(task);
+    const key = this.key(task, team);
     if (folders[key] && exists(folders[key])) return folders[key];
     if (!title) return null;
     fs.mkdirSync(this.home, { recursive: true });
@@ -137,13 +151,14 @@ export class Chats extends EventEmitter {
       const to = free(at, path.basename(f));
       await fs.promises.cp(f, to, { recursive: true });
       added.push(to);
+      this.given.push(to);
     }
     return added;
   }
 
   /** The files a person cares about, newest first. */
-  async files(task) {
-    const root = this.folder(task);
+  async files(task, team) {
+    const root = this.folder(task, null, team);
     if (!root) return { folder: null, files: [] };
     const found = [];
     const walk = async (dir, depth) => {
@@ -166,14 +181,123 @@ export class Chats extends EventEmitter {
     return at;
   }
 
+  // ---- sharing files with the team -----------------------------------------
+
+  /** Moving files for a task is done one after another, so two agents never write the same file at once. */
+  inOrder(key, work) {
+    const next = (this.syncing.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
+    this.syncing.set(key, next);
+    return next;
+  }
+  known(key) { return this.memory.load().synced?.[key] ?? {}; }
+  learn(key, name, hash) { const all = this.memory.load().synced ?? {}; this.memory.save({ synced: { ...all, [key]: { ...all[key], [name]: hash } } }); }
+  get private() { return Boolean(this.memory.load().keepPrivate); }
+
+  /** Sends files from a task's folder to the team. Returns their ids there. */
+  push(team, task, names, { token, run } = {}) {
+    const key = this.key(task, team.key);
+    if (this.private) return Promise.resolve([]);
+    return this.inOrder(key, async () => {
+      const root = this.folder(task, null, team.key);
+      const ids = [];
+      for (const name of names) {
+        const at = path.join(root, name);
+        try {
+          if (fs.statSync(at).size > MAX_SHARED) continue;
+          const material = name.startsWith(`Materials${path.sep}`);
+          const { id, hash } = await upload(team, at, { brief: task, name: material ? name.slice(10) : name, kind: material ? 'material' : 'result', run }, token);
+          this.learn(key, name, hash);
+          ids.push(id);
+        } catch (err) { console.error(`Could not share ${name}:`, err.message); }
+      }
+      return ids;
+    });
+  }
+
+  /** Shares what a person added and the team does not have yet. */
+  async pushMaterial(team, task) {
+    const { files } = await this.files(task, team.key);
+    const known = this.known(this.key(task, team.key));
+    return this.push(team, task, files.filter((f) => f.material && !known[f.path]).map((f) => f.path));
+  }
+
+  /** Brings the team's files for a task into its folder. Never overwrites something that was changed here. */
+  pull(team, task, title, outputs) {
+    const key = this.key(task, team.key);
+    return this.inOrder(key, async () => {
+      const root = this.folder(task, title, team.key);
+      for (const o of outputs) {
+        const name = o.kind === 'material' ? path.join('Materials', o.name) : o.name;
+        const at = path.resolve(root, name);
+        if (!at.startsWith(root + path.sep)) continue; // the name comes from another computer
+        const mine = this.known(key)[name];
+        if (mine === o.hash && exists(at)) continue;
+        const here = exists(at) ? await hashOf(at) : null;
+        if (here === o.hash) { this.learn(key, name, o.hash); continue; }
+        const to = here && here !== mine ? free(path.dirname(at), path.basename(at)) : at;
+        await download(team, o.id, to);
+        if (to === at) this.learn(key, name, o.hash);
+      }
+    });
+  }
+
+  // ---- telling the team what an agent does ----------------------------------
+
+  /** Steps since the message that is being answered. */
+  doing(c) {
+    const root = this.folder(c.task, null, c.team);
+    return c.items.slice(c.from ?? 0).filter((i) => i.type === 'steps').flatMap((i) => i.list).map(({ title, kind, status }) => ({ title: forTeam(title, root), kind, status }));
+  }
+  record(c) {
+    if (this.private) return;
+    c.run = this.call(this.server(c), 'agent', 'run-start', { brief: c.task, job: c.current?.job, asked: c.current?.shown ?? c.current?.text, model: c.model }, c.token).then(({ id }) => id, () => null);
+  }
+  report(c) {
+    // The first step shows at once, the following ones in bundles.
+    c.reporting ??= setTimeout(async () => {
+      c.reporting = null;
+      c.reportedAt = Date.now();
+      const id = await c.run;
+      if (id && c.current) this.call(this.server(c), 'agent', 'run-progress', { id, steps: this.doing(c), model: c.model }, c.token).catch(() => {});
+    }, Math.max(50, (c.reportedAt ?? 0) + TELL_MS - Date.now()));
+  }
+  /** Shares the results of a turn, then closes its record. Whoever asked for the work gets the answer last. */
+  async close(c, { job, run, status, reply, steps, seconds, since }) {
+    const { files } = await this.files(c.task, c.team);
+    // Something new in Materials was put there by the agent, although it should not have been. The team needs it all the same.
+    const known = this.known(this.key(c.task, c.team));
+    const root = this.folder(c.task, null, c.team);
+    const given = (name) => known[name] || this.given.some((g) => path.join(root, name) === g || path.join(root, name).startsWith(g + path.sep));
+    const made = status === 'failed' ? [] : files.filter((f) => f.at >= since && !(f.material && given(f.path))).map((f) => f.path).slice(0, 40);
+    const id = await run;
+    const team = this.teamOf(c.team);
+    const outputs = team && made.length ? await this.push(team, c.task, made, { token: c.token, run: id }) : [];
+    if (id) await this.call(this.server(c), 'agent', 'run-end', { id, status, steps, reply, model: c.model, seconds, outputs }, c.token).catch(() => {});
+    if (job) this.waiters?.get(job)?.({ ok: status === 'done', text: reply, outputs });
+    return made;
+  }
+
+  /** Does one piece of work and resolves with the answer. Uses an agent that is free on the task, or adds one. */
+  async work({ team, task, title, owner, tool, text, job, shown, started }) {
+    let c = [...this.all.values()].find((x) => x.team === team.key && x.task === task && x.tool === tool && x.state === 'idle' && !x.queue.length && !x.relay && !x.taken);
+    if (c) c.taken = true; else c = this.get((await this.join({ team, task, title, owner, members: [{ tool }] }))[0]);
+    c.taken = true;
+    Object.assign(c, { owner, title });
+    started?.(c.agent, () => { try { this.stop(c.id); } catch { /* it was taken off the task */ } });
+    this.waiters ??= new Map();
+    try {
+      return await new Promise((resolve) => { this.waiters.set(job, resolve); this.deliver(c, text, [], { job, shown }); });
+    } finally { this.waiters.delete(job); c.taken = false; }
+  }
+  byAgent(team, agent, task) { return [...this.all.values()].find((c) => c.team === team && c.agent === agent && c.task === task); }
+
   // ---- talking -------------------------------------------------------------
 
   get(id) { const c = this.all.get(id); if (!c) throw new Error('This agent is no longer on the task.'); return c; }
 
   /** Puts agents on a task. `members` are [{ tool, role }]. */
-  async join({ task, title, owner, members, careful = false }) {
-    const team = this.team();
-    this.folder(task, title);
+  async join({ task, title, owner, members, careful = Boolean(this.memory.load().careful), team = this.team() }) {
+    this.folder(task, title, team.key);
     const made = [];
     for (const { tool: id, role } of members) {
       const tool = agentTool(id);
@@ -190,7 +314,7 @@ export class Chats extends EventEmitter {
   }
 
   /** Says something to one or more agents on a task. With `relay`, they work one after another. */
-  say({ task, to, text, files = [], relay = false, owner, title }) {
+  say({ task, to, text, files = [], relay = false, owner, title, shown }) {
     const chats = to.map((id) => this.get(id));
     for (const c of chats) Object.assign(c, { owner, title, ...(relay && { relay: true }) });
     // A group that works one after another keeps doing so when the person asks for changes.
@@ -202,19 +326,22 @@ export class Chats extends EventEmitter {
     if (asked?.state === 'idle' && to.includes(asked.id)) { Object.assign(asked, { owner, title }); this.tell(asked, text, files); return; }
     if (inTurn) {
       this.relays.set(key, { order: chats.map((c) => c.id), at: 0, back: true, heard: [] });
-      this.tell(chats[0], text, files);
+      this.tell(chats[0], text, files, { shown });
     } else {
       this.relays.delete(key);
-      for (const c of chats) this.tell(c, text, files);
+      for (const c of chats) this.tell(c, text, files, { shown });
     }
   }
 
-  tell(c, text, files = []) {
-    if (['starting', 'working', 'asking', 'signin'].includes(c.state)) { c.queue.push({ text, files }); this.changed(c); return; }
-    this.deliver(c, text, files);
+  tell(c, text, files = [], more = {}) {
+    if (['starting', 'working', 'asking', 'signin'].includes(c.state)) { c.queue.push({ text, files, ...more }); this.changed(c); return; }
+    this.deliver(c, text, files, more);
   }
-  async deliver(c, text, files) {
-    c.current = { text, files };
+  /** `job` is the request this answers, `shown` what the team sees as the question. */
+  async deliver(c, text, files, { job, shown } = {}) {
+    c.current = { text, files, job, shown };
+    c.reportedAt = 0;
+    c.from = c.items.length;
     this.remember();
     c.stopped = false;
     c.turnAt = Date.now();
@@ -223,6 +350,7 @@ export class Chats extends EventEmitter {
       this.set(c, c.driver?.running ? 'working' : 'starting');
       if (!c.driver?.running) await this.launch(c);
       this.set(c, 'working');
+      this.record(c);
       c.driver.send(text + attached, files);
     } catch (err) { this.problem(c, { text: err.message, signIn: Boolean(err.signIn) }); }
   }
@@ -231,9 +359,9 @@ export class Chats extends EventEmitter {
     const tool = agentTool(c.tool);
     const bin = await this.setup.bin(c.tool);
     if (!bin) throw Object.assign(new Error(`${tool.product} is not installed on this Mac yet.`), { signIn: true });
-    const cwd = this.folder(c.task, c.title);
+    const cwd = fs.realpathSync(this.folder(c.task, c.title, c.team)); // programs report the real path
     const { url } = this.server(c);
-    const team = (() => { try { return this.team().name; } catch { return ''; } })();
+    const team = this.teamOf(c.team)?.name ?? '';
     const others = [...this.all.values()].filter((x) => x !== c && x.team === c.team && x.task === c.task).map((x) => x.name);
     const env = { ...await this.setup.env(), AITEAM_TOKEN: c.token };
     const Driver = driverFor(tool);
@@ -242,13 +370,14 @@ export class Chats extends EventEmitter {
     c.driver = driver;
     const now = (handler) => (event) => { if (c.driver === driver) handler(event); };
     driver.on('session', now(({ id }) => { c.session = id; this.remember(); }));
+    driver.on('model', now(({ name }) => { c.model = name; this.report(c); }));
     driver.on('text', now((e) => this.text(c, e)));
     driver.on('step', now((e) => this.step(c, e)));
     driver.on('ask', now((e) => { c.items.push({ id: e.id, type: 'ask', at: Date.now(), kind: e.kind, title: e.title, detail: e.detail?.slice(0, 4000), always: e.always }); this.set(c, 'asking'); }));
     driver.on('done', now(() => this.done(c)));
     driver.on('problem', now((e) => { if (c.stopped) this.done(c); else this.problem(c, e); }));
     driver.on('end', now((reason) => { c.driver = null; if (c.stopped) this.done(c); else if (['working', 'asking'].includes(c.state)) this.problem(c, { text: reason || 'The agent stopped unexpectedly.', signIn: false }); }));
-    try { await driver.start(); } catch (err) {
+    try { await this.oneByOne(c.tool, () => driver.start()); } catch (err) {
       if (c.session && !err.signIn) { // the tool forgot the old conversation: begin a new one, which still knows the task
         driver.close();
         c.driver = null;
@@ -262,6 +391,14 @@ export class Chats extends EventEmitter {
     return undefined;
   }
 
+  /** Programs of one kind start one after another: on their first start they set up their own files, and two at once collide. */
+  oneByOne(tool, start) {
+    this.starts ??= new Map();
+    const next = (this.starts.get(tool) ?? Promise.resolve()).catch(() => {}).then(start);
+    this.starts.set(tool, next);
+    return next;
+  }
+
   text(c, { id, delta }) {
     let last = c.items.at(-1);
     if (last?.type !== 'said' || last.id !== id) { last = { id, type: 'said', at: Date.now(), text: '' }; c.items.push(last); }
@@ -269,6 +406,7 @@ export class Chats extends EventEmitter {
     this.changed(c);
   }
   step(c, { id, ...change }) {
+    this.report(c);
     for (let i = c.items.length - 1; i >= 0; i -= 1) {
       const found = c.items[i].type === 'steps' && c.items[i].list.find((s) => s.id === id);
       if (found) {
@@ -294,14 +432,15 @@ export class Chats extends EventEmitter {
     const last = said.at(-1);
     const turn = { id: `t${Date.now()}`, type: 'turn', at: Date.now(), stopped: c.stopped || undefined };
     c.items.push(turn);
-    this.files(c.task).then(({ files }) => { const made = files.filter((f) => !f.material && f.at >= c.turnAt).map((f) => f.path).slice(0, 12); if (made.length) { turn.files = made; this.changed(c); } }, () => {});
+    this.close(c, { job: c.current?.job, run: c.run, status: c.stopped ? 'stopped' : 'done', reply: last?.text.trim() ?? '', steps: this.doing(c), seconds: (Date.now() - c.turnAt) / 1000, since: c.turnAt })
+      .then((made) => { if (made.length) { turn.files = made.slice(0, 12); this.changed(c); } }, (err) => console.error('Could not share the results:', err));
     if (last) { last.posted = true; this.call(this.server(c), 'agent', 'comment', { brief: c.task, text: last.text.trim().slice(0, MAX_POST) }, c.token).then(({ id }) => { last.comment = id; this.changed(c); }, () => {}); }
     c.current = null;
     this.remember();
     this.set(c, 'idle');
     this.emit('finished', { id: c.id, text: last?.text ?? '' });
     const next = c.queue.shift();
-    if (next) this.deliver(c, next.text, next.files);
+    if (next) this.deliver(c, next.text, next.files, next);
     else if (!c.stopped) this.pass(c, last?.text ?? '');
   }
 
@@ -327,7 +466,14 @@ export class Chats extends EventEmitter {
     c.driver?.close();
     c.driver = null;
     this.set(c, signIn ? 'signin' : 'idle');
-    if (!signIn) { this.emit('finished', { id: c.id, text }); }
+    if (signIn) { // the message is sent again after signing in
+      this.close(c, { run: c.run, status: 'stopped', reply: '', steps: [], seconds: 0, since: Infinity }).catch(() => {});
+      c.run = null;
+      return;
+    }
+    this.emit('finished', { id: c.id, text });
+    this.close(c, { job: c.current?.job, run: c.run, status: 'failed', reply: text, steps: this.doing(c), seconds: (Date.now() - (c.turnAt ?? Date.now())) / 1000, since: Infinity }).catch(() => {});
+    if (c.current?.job) c.current = null; // whoever asked decides whether to try again
   }
 
   answer(id, ask, answer) {
@@ -345,7 +491,7 @@ export class Chats extends EventEmitter {
     c.queue = [];
     this.relays.delete(`${c.team}/${c.task}`);
     for (const i of c.items) if (i.type === 'ask' && !i.answer) i.answer = 'no';
-    if (c.state === 'signin') { c.current = null; this.remember(); this.set(c, 'idle'); return; }
+    if (c.state === 'signin') { this.waiters?.get(c.current?.job)?.({ ok: false, text: `${agentTool(c.tool).name} still has to be set up.`, outputs: [] }); c.current = null; this.remember(); this.set(c, 'idle'); return; }
     if (!c.driver) return;
     c.driver.stop();
     const { driver } = c;
@@ -356,7 +502,7 @@ export class Chats extends EventEmitter {
   retry(id) {
     const c = this.get(id);
     const again = c.current ?? c.queue.shift();
-    if (again && !c.driver) { c.state = 'idle'; this.deliver(c, again.text, again.files); }
+    if (again && !c.driver) { c.state = 'idle'; this.deliver(c, again.text, again.files, again); }
   }
   signedIn(tool) { for (const c of this.all.values()) if (c.tool === tool && c.state === 'signin') this.retry(c.id); }
 
@@ -379,6 +525,7 @@ export class Chats extends EventEmitter {
   /** Takes an agent off a task. Its files and what it said to the team stay. */
   leave(id) {
     const c = this.get(id);
+    this.waiters?.get(c.current?.job)?.({ ok: false, text: 'The agent was taken off the task.', outputs: [] });
     this.all.delete(id);
     c.state = 'idle';
     this.beat(c);

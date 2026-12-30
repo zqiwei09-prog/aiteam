@@ -2,13 +2,17 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+import zlib from 'node:zlib';
 import { RuleError } from './store.js';
 import { handleRpc } from './mcp.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PUBLIC = path.join(root, 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
-const MAX_BODY = 64 * 1024;
+const MAX_BODY = 256 * 1024;
+export const MAX_FILE = 100 * 1024 * 1024;
 export const MAX_WAIT_SECONDS = 45; // Codex cancels tool calls after 60 seconds by default
 
 const HUMAN = {
@@ -33,12 +37,38 @@ const HUMAN = {
   'member-remove': (s, me, b) => s.removeMember(me, b),
   connect: (s, me, b) => s.addAgent(me, b),
   revoke: (s, me, b) => s.revokeAgent(me, b),
+  tools: (s, me, b) => s.setTools(me, b),
+  request: (s, me, b) => s.request(me, { brief: b.brief, worker: b.worker, text: b.text }),
+  'job-take': (s, me, b) => s.takeJob(me, b),
+  'job-agent': (s, me, b) => s.jobAgent(me, b),
+  'job-decline': (s, me, b) => s.declineJob(me, b),
+  'job-cancel': (s, me, b) => s.cancelJob(me, b),
+  'job-end': (s, me, b) => s.endJob(me, b),
+  plan: (s, me, b) => s.plan(me, b),
+  flow: (s, me, b) => s.runFlow(me, b),
+  'step-done': (s, me, b) => s.finishStep(me, b),
+  'step-retry': (s, me, b) => s.retryStep(me, b),
+  'template-save': (s, me, b) => s.saveTemplate(me, b),
+  'template-remove': (s, me, b) => s.removeTemplate(me, b),
+  handover: (s, me, b) => s.handOver(me, b),
+  'handover-answer': (s, me, b) => s.answerHandover(me, b),
+  stage: (s, me, b) => s.stage(me, b),
+  resume: (s, me, b) => s.resume(me, b),
+  run: (s, me, b) => s.fullRun(b.id),
+  context: (s, me, b) => s.context(b.brief, b.item),
 };
 const AGENT = {
   ...Object.fromEntries(['checkin', 'decide', 'concede', 'ask', 'answer', 'gate', 'deliver', 'sync', 'comment', 'beat'].map((k) => [k, (s, me, b) => s[k](me, b)])),
+  team: (s) => s.describeTeam(),
+  plan: (s, me, b) => s.plan(me, b),
+  delegate: (s, me, b) => { const to = s.someone(b.to); if (!String(to).includes('/')) throw new RuleError(`"${b.to}" is not an agent that can be started. Use plan to give work to a person.`); return s.request(me, { brief: b.brief, worker: to, text: b.work }); },
+  stage: (s, me, b) => s.stage(me, { brief: b.brief, title: b.title, note: b.result ?? b.note, outputs: b.outputs }),
+  'run-start': (s, me, b) => s.startRun(me, b),
+  'run-progress': (s, me, b) => s.progress(me, b),
+  'run-end': (s, me, b) => s.endRun(me, b),
   item: (s, me, b) => (b.id ? s.changeItem(me, { id: b.id, status: b.status }) : s.addItem(me, { brief: b.brief, text: b.text, owner: me })),
 };
-const API_VERSION = 2; // raise when an older window could no longer work with this server
+const API_VERSION = 3; // raise when an older window could no longer work with this server
 const JOIN_TRIES_PER_MINUTE = 20;
 
 async function readJson(req) {
@@ -71,7 +101,38 @@ function waitFor(store, id, seconds, res) {
 async function agentAction(store, id, action, body, res) {
   if (action === 'wait') return waitFor(store, body.id, body.seconds, res);
   if (!Object.hasOwn(AGENT, action)) throw new RuleError('Not found.', 404);
-  return AGENT[action](store, id, body) ?? { ok: true };
+  const brief = body.brief || store.busyWith(id);
+  return AGENT[action](store, id, brief ? { ...body, brief } : body) ?? { ok: true };
+}
+
+/** Files are sent as they are. They are stored under the hash of their content, so nobody can choose a path. */
+async function receiveFile(store, who, query, req) {
+  const brief = store.brief(query.get('brief'), { writable: false });
+  const at = path.join(store.filesDir, `new-${randomUUID()}`);
+  const hash = createHash('sha256');
+  let size = 0;
+  try {
+    await pipeline(req, async function* (source) {
+      for await (const chunk of source) {
+        size += chunk.length;
+        if (size > MAX_FILE) throw new RuleError(`Files can have at most ${MAX_FILE / 1024 / 1024} MB.`, 413);
+        hash.update(chunk);
+        yield chunk;
+      }
+    }, fs.createWriteStream(at, { mode: 0o600 }));
+    const name = hash.digest('hex');
+    const out = store.addOutput(who.id, { brief: brief.id, name: query.get('name'), size, hash: name, kind: query.get('kind'), run: query.get('run') });
+    fs.renameSync(at, path.join(store.filesDir, name));
+    return { ...out, hash: name };
+  } finally { fs.rmSync(at, { force: true }); }
+}
+async function sendFile(store, id, res) {
+  const o = store.find(store.outputs, id, 'file');
+  const at = path.join(store.filesDir, o.hash);
+  if (!/^[0-9a-f]{64}$/.test(o.hash) || !fs.existsSync(at)) throw new RuleError('This file is no longer stored.', 410);
+  // Always a download: a page made by an agent must never run with this address.
+  res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': fs.statSync(at).size, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(o.name))}`, 'Cache-Control': 'private, no-store' });
+  await pipeline(fs.createReadStream(at), res);
 }
 
 /** MCP over Streamable HTTP. Stateless: every request carries the agent's token. */
@@ -124,7 +185,7 @@ export function createServer(store, { info = {}, inviteLink } = {}) {
       res.end(JSON.stringify(body));
     };
     try {
-      const { pathname } = new URL(req.url, 'http://localhost');
+      const { pathname, searchParams } = new URL(req.url, 'http://localhost');
       const token = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
       const who = store.authenticate(token);
       if (pathname === '/mcp') return await serveMcp(store, who, req, res, json);
@@ -137,24 +198,38 @@ export function createServer(store, { info = {}, inviteLink } = {}) {
       }
       if (!who) throw new RuleError('Missing or unknown token.', 401);
       const [, , side, action] = pathname.split('/');
+      if (side === 'file' && req.method === 'POST') return json(200, await receiveFile(store, who, searchParams, req));
+      if (side === 'file' && req.method === 'GET') return await sendFile(store, action, res);
 
       if (req.method === 'GET' && ['state', 'events'].includes(side) && who.kind !== 'member') throw new RuleError('Only a human can do this.', 403);
       if (req.method === 'GET' && side === 'state') return json(200, view(who.id));
       if (req.method === 'GET' && side === 'events') {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-        // The whole view travels with each change, which saves far-away teammates a round trip.
+        // The view travels with each change, which saves far-away teammates a round trip. Windows that ask for
+        // "changes" get only the parts that differ from what they have. Older ones get all of it.
+        const zip = /\bgzip\b/.test(req.headers['accept-encoding'] ?? '') && zlib.createGzip({ level: 4 });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', ...(zip && { 'Content-Encoding': 'gzip' }) });
+        zip?.on?.('error', () => {});
+        zip?.pipe?.(res);
+        const out = zip || res;
+        const push = (text) => { if (res.destroyed) return; out.write(text); zip?.flush?.(zlib.constants.Z_SYNC_FLUSH); };
+        const parts = searchParams.has('changes');
+        const has = new Map();
         let queued = null;
         const send = () => {
           queued = null;
-          if (!store.authenticate(token)) return res.end();
-          res.write(`data: ${JSON.stringify(view(who.id))}\n\n`);
+          if (!store.authenticate(token)) return out.end();
+          const now = Object.entries(view(who.id)).map(([k, v]) => [k, JSON.stringify(v)]).filter(([k, v]) => v !== undefined && (!parts || has.get(k) !== v));
+          for (const [k, v] of now) if (parts) has.set(k, v);
+          push(`data: {${now.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join()}}\n\n`);
+          return undefined;
         };
         const soon = () => { queued ??= setTimeout(send, 40); };
-        const beat = setInterval(() => res.write(': ping\n\n'), 8_000);
-        const leave = store.arrive(who.id);
+        const beat = setInterval(() => push(': ping\n\n'), 8_000);
+        // The app also listens in the background, which does not mean that a person is there.
+        const leave = searchParams.has('background') ? () => {} : store.arrive(who.id);
         store.on('change', soon);
         store.on('presence', soon);
-        res.on('close', () => { clearInterval(beat); clearTimeout(queued); store.off('change', soon); store.off('presence', soon); leave(); });
+        res.on('close', () => { clearInterval(beat); clearTimeout(queued); store.off('change', soon); store.off('presence', soon); leave(); if (zip) zip.destroy(); });
         return send();
       }
       if (req.method !== 'POST') throw new RuleError('Not found.', 404);
