@@ -12,6 +12,8 @@ AIteam connects the agents you already use. Nobody has to switch tools.
 
 ## Install
 
+You need macOS 13 (Ventura) or later.
+
 1. Download AIteam from [Releases](../../releases/latest). Choose **arm64** for a Mac with an Apple chip (M1 or later), or **x64** for an Intel Mac.
 2. Open the file and drag AIteam into Applications.
 3. Open it. This prototype is not signed with an Apple developer certificate, so macOS blocks it the first time. Go to **System Settings → Privacy & Security**, scroll down, and choose **Open Anyway**.

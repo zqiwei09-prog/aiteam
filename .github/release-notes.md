@@ -1,4 +1,4 @@
-First public prototype of AIteam for Mac.
+First public prototype of AIteam for Mac. Needs macOS 13 (Ventura) or later.
 
 - **Apple chip (M1 or later):** download the file ending in `arm64.dmg`
 - **Intel Mac:** download the file ending in `x64.dmg`. This version has not been tested on a real Intel Mac.
