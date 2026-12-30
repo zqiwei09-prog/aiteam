@@ -1,10 +1,12 @@
 // Starts the window: signing in, live updates, navigation and the frame around every screen.
 import { render } from './vendor.js';
-import { html, useState, useEffect, native, app, api, getToken, setToken, go, openDialog, closeDialog, isMe, nameOf, member, task, mine, tasksOpen,
+import { html, useState, useEffect, native, app, api, getToken, setToken, go, openDialog, closeDialog, isMe, nameOf, member, task, mine, tasksOpen, sessionsOf, SESSION_STATE,
   Icon, Avatar, Button, IconButton, Keys, Field, Menu, MenuItem, Guard } from './ui.js';
 import { TeamView, InboxView, TaskView, SettingsView, decide } from './views.js';
 import { Dialog, JoinForm } from './dialogs.js';
+import { receiveOutput, syncTerminals } from './sessions.js';
 
+const Fragment = ({ children }) => children;
 const root = document.getElementById('app');
 if (native) document.documentElement.classList.add('native');
 
@@ -36,7 +38,8 @@ function Sidebar() {
   const done = s.briefs.filter((b) => b.status === 'done').reverse();
   const me = member(s.me);
   const link = (hash, icon, label, badge) => html`<a class="nav" href="#${hash}" aria-current=${view === hash ? 'page' : undefined}><${Icon} name=${icon} size=${18} /><span>${label}</span>${badge > 0 && html`<b class="badge" aria-label="${badge} waiting for you">${badge}</b>`}</a>`;
-  const row = (b) => html`<a class="nav" key=${b.id} href="#task/${b.id}" aria-current=${view === 'task' && id === b.id ? 'page' : undefined}><${Progress} b=${b} /><span>${b.title}</span>${b.status === 'review' && html`<small>Review</small>`}</a>`;
+  const agents = (b) => sessionsOf(b.id).map((x) => html`<a class="nav nested" key=${x.id} href="#task/${b.id}/${x.id}" aria-current=${app.route.sub === x.id ? 'page' : undefined}><i class="lamp ${x.state}" /><span>${x.name}</span>${x.state === 'waiting' && html`<small>${SESSION_STATE.waiting}</small>`}</a>`);
+  const row = (b) => html`<${Fragment} key=${b.id}><a class="nav" href="#task/${b.id}" aria-current=${view === 'task' && id === b.id && !app.route.sub ? 'page' : undefined}><${Progress} b=${b} /><span>${b.title}</span>${b.status === 'review' && html`<small>Review</small>`}</a>${agents(b)}<//>`;
   return html`<nav class="sidebar" aria-label="Main">
     <div class="side-top"><${TeamMenu} /></div>
     <button type="button" class="jump" onClick=${() => openDialog('palette')}><${Icon} name="search" /><span>Go to…</span><${Keys}>⌘K<//></button>
@@ -99,8 +102,8 @@ function readRoute() {
     app.state = null;
     start();
   }
-  const [view, id] = location.hash.slice(1).split('/');
-  app.route = VIEWS[view] ? { view, id } : { view: 'team' };
+  const [view, id, sub] = location.hash.slice(1).split('/');
+  app.route = VIEWS[view] ? { view, id, sub } : { view: 'team' };
   app.redraw();
   if (view === 'team' && id) requestAnimationFrame(() => document.getElementById(`person-${id}`)?.scrollIntoView({ block: 'center' }));
   tellPresence();
@@ -211,6 +214,13 @@ if (native) {
   native.onTeams((teams) => { app.teams = teams; app.redraw(); });
   native.onInvite((link) => { app.pendingInvite = link; if (app.state) openDialog('join', { link }); else { app.signedOut = {}; app.redraw(); } });
   native.onGo(go);
+  native.onSessions((list) => { app.sessions = list; syncTerminals(list); app.redraw(); });
+  native.onOutput(receiveOutput);
+  native.onInstalled((tool) => app.onInstalled?.(tool));
+  native.onTurn((id) => {
+    const s = app.sessions.find((x) => x.id === id);
+    if (s && !(document.hasFocus() && app.route.sub === id)) native.notify({ hash: `task/${s.task}/${id}`, title: `${s.name} is waiting for you`, body: task(s.task)?.title ?? '' });
+  });
   native.ready();
 }
 render(html`<${Frame} />`, root);

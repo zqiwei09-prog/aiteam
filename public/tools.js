@@ -3,7 +3,9 @@
 const generic = (url, auth, extra = {}) => JSON.stringify({ mcpServers: { aiteam: { ...extra, url, headers: { Authorization: auth } } } }, null, 2);
 
 export const TOOLS = [
-  { id: 'claude', maker: 'Anthropic', name: 'Claude Code', command: (u, a) => `claude mcp add --transport http aiteam ${u} --header "Authorization: ${a}"` },
+  { id: 'claude', maker: 'Anthropic', name: 'Claude Code', command: (u, a) => `claude mcp add --scope user --transport http aiteam ${u} --header "Authorization: ${a}"`,
+    note: ['Terminal says “command not found”? The Claude desktop app does not add the claude command. Install it from code.claude.com/docs/en/setup, run the line above in a new terminal window, then start a new session in the app.',
+      'Terminal says “already exists”? Run claude mcp remove aiteam, then run the line above again.'] },
   { id: 'codex', maker: 'OpenAI (GPT)', name: 'Codex', file: '~/.codex/config.toml', text: (u, a) => `[mcp_servers.aiteam]\nurl = "${u}"\nhttp_headers = { "Authorization" = "${a}" }` },
   { id: 'gemini', maker: 'Google', name: 'Gemini CLI', command: (u, a) => `gemini mcp add --scope user --transport http --header "Authorization: ${a}" aiteam ${u}` },
   { id: 'antigravity', maker: 'Google', name: 'Antigravity', command: (u, a) => `agy mcp add --type http -H "Authorization: ${a}" aiteam ${u}`,
@@ -35,8 +37,8 @@ export function setup(id, { url, publicUrl, token, mcp, mcpEnv }) {
     out.intro = 'Add this to the tool\'s MCP settings.';
     out.copy = JSON.stringify({ mcpServers: { aiteam: { command: mcp[0], args: mcp.slice(1), env: { ...mcpEnv, AITEAM_URL: url, AITEAM_TOKEN: token } } } }, null, 2);
   } else if (tool.command) {
-    out.intro = 'Run this once in your project folder.';
     out.copy = tool.command(address, auth);
+    out.intro = out.copy.includes('--scope user') ? 'Run this once in your terminal. It works for all your projects.' : 'Run this once in your project folder.';
   } else {
     out.copy = tool.text(address, auth);
     if (tool.file) out.intro = `Add this to ${tool.file}.`;
@@ -44,7 +46,7 @@ export function setup(id, { url, publicUrl, token, mcp, mcpEnv }) {
   }
   if (tool.env) out.extra = `export AITEAM_TOKEN=${token}`;
   if (tool.after) out.notes.push(tool.after);
-  if (tool.note) out.notes.push(tool.note);
+  if (tool.note) out.notes.push(...[tool.note].flat());
   if (tool.secretFile) out.notes.push('This file contains your token, so do not commit it.');
   if (tool.cloud && !reach.startsWith('https:')) out.warning = `${tool.name} runs in the cloud, so it can only reach a team hosted at a public https:// address. This team is not.`;
   return out;

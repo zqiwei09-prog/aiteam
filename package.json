@@ -1,6 +1,6 @@
 {
   "name": "aiteam",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Your team's coding agents tell each other what they decided, settle what they can, and only interrupt a human when it matters.",
   "type": "module",
   "bin": {
@@ -10,7 +10,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "electron .",
+    "start": "chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper && electron .",
     "serve": "node bin/aiteam.js serve",
     "join": "node bin/aiteam.js join",
     "demo": "node bin/aiteam.js demo",
@@ -40,6 +40,7 @@
     "url": "https://github.com/zqiwei09-prog/aiteam.git"
   },
   "dependencies": {
-    "@number0/iroh": "2.0.0"
+    "@number0/iroh": "2.0.0",
+    "node-pty": "1.1.0"
   }
 }

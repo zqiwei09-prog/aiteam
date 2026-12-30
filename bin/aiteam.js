@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Store } from '../src/store.js';
 import { createServer } from '../src/server.js';
-import { runMcp } from '../src/mcp.js';
+import { runCommand, runMcp, TOOLS } from '../src/mcp.js';
 import { runDemo } from '../src/demo.js';
 import { createGateway, joinTeam, openToTeam, parseInvite, remoteLink } from '../src/net.js';
 import { randomBytes } from 'node:crypto';
@@ -60,6 +60,14 @@ async function join(invitation, opt, port) {
 }
 
 async function main() {
+  // Inside a session that AIteam started, this command is how agents without MCP talk to the team.
+  const { AITEAM_URL: at, AITEAM_TOKEN: as } = process.env;
+  const [first, ...rest] = process.argv.slice(2);
+  if (at && as && (first === 'help' || !first || TOOLS.some((t) => t.name === first))) {
+    process.exitCode = await runCommand(first ?? 'help', rest.join(' '), { url: at, token: as });
+    return undefined;
+  }
+
   const { values: opt, positionals } = parseArgs({
     allowPositionals: true,
     options: {

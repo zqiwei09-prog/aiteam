@@ -11,7 +11,11 @@ const on = (name) => (listener) => { ipcRenderer.on(name, (_, value) => listener
 
 contextBridge.exposeInMainWorld('aiteam', {
   local,
-  ...Object.fromEntries(['createTeam', 'joinTeam', 'switchTeam', 'newTeam', 'leaveTeam', 'teamName', 'badge', 'notify', 'openDemo', 'settings', 'checkForUpdate', 'installUpdate', 'openDownloads'].map((n) => [n, ask(n)])),
+  ...Object.fromEntries(['createTeam', 'joinTeam', 'switchTeam', 'newTeam', 'leaveTeam', 'teamName', 'badge', 'notify', 'openDemo', 'settings', 'checkForUpdate', 'installUpdate', 'openDownloads',
+    'tools', 'sessions', 'folders', 'pickFolder', 'startSession', 'reopenSession', 'attachSession', 'sendTask', 'stopSession', 'closeSession', 'sessionChanges', 'installTool', 'openTerminal', 'showFolder', 'openLink'].map((n) => [n, ask(n)])),
   onUpdate: on('update'), onTeams: on('teams'), onInvite: on('invite'), onGo: on('go'),
+  onSessions: on('sessions'), onOutput: on('output'), onInstalled: on('installed'), onTurn: on('turn'),
+  type: (id, data) => ipcRenderer.send('type', id, data),
+  size: (id, cols, rows) => ipcRenderer.send('size', id, cols, rows),
   ready: () => ipcRenderer.send('ready'),
 });

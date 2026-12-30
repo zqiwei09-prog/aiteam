@@ -6,7 +6,7 @@ export { html, useState, useEffect, useRef };
 export const native = window.aiteam ?? null; // present only inside the Mac app
 
 /** Everything the screens read. `state` comes from the team's server; the rest belongs to this window. */
-export const app = { state: null, online: true, route: { view: 'team' }, dialog: null, toast: null, update: null, teams: [], redraw() {} };
+export const app = { state: null, online: true, route: { view: 'team' }, dialog: null, toast: null, update: null, teams: [], sessions: [], redraw() {} };
 
 let token = localStorage.getItem('aiteam-token');
 export const getToken = () => token;
@@ -55,6 +55,9 @@ export const task = (id) => app.state.briefs.find((b) => b.id === id);
 export const decision = (id) => app.state.decisions.find((d) => d.id === id);
 export const REQUESTS = { g: 'gates', q: 'questions', c: 'conflicts', r: 'deliveries' };
 export const request = (id) => app.state[REQUESTS[id?.[0]]]?.find((x) => x.id === id);
+/** Agents that run on this Mac, for the team on screen. */
+export const sessionsOf = (id) => app.sessions.filter((s) => s.kind !== 'install' && s.team === app.teams.find((t) => t.active)?.id && (!id || s.task === id));
+export const SESSION_STATE = { working: 'Working', waiting: 'Your turn', ended: 'Stopped' };
 export const tasksOpen = () => app.state.briefs.filter((b) => b.status !== 'done');
 
 /** Everything waiting for a person, oldest first. */
@@ -190,7 +193,7 @@ export function Empty({ icon, title, children, action }) {
 /** What an agent is up to, in words. The dot repeats it in colour. */
 export function agentLine(a) {
   const { state, on } = a.now;
-  const what = { approval: 'approval', answer: 'an answer', agreement: 'agreement', review: 'a review' }[a.now.for];
+  const what = { approval: 'approval', answer: 'an answer', agreement: 'agreement', review: 'a review', reply: 'a reply' }[a.now.for];
   if (state === 'waiting') return `Waiting for ${on ? you(on) : 'someone'}: ${what}`;
   if (state === 'quiet') return `Quiet, last heard ${ago(a.now.heard)}`;
   return { new: 'Not connected yet', idle: 'Connected, no work yet', working: 'Working' }[state];

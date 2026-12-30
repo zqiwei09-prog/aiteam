@@ -1,6 +1,7 @@
 // The four screens: team, inbox, task and settings.
 import { html, useState, useEffect, useRef, native, app, act, go, toast, openDialog, isAgent, isMe, you, You, nameOf, member, agent, task, decision, request, requests, mine, tasksOpen,
-  ago, since, PRESENCE, KINDS, TASK_STATUS, Icon, Avatar, Who, Faces, Button, IconButton, Keys, Field, Menu, MenuItem, PersonMenu, Empty, agentLine } from './ui.js';
+  ago, since, PRESENCE, KINDS, TASK_STATUS, Icon, Avatar, Who, Faces, Button, IconButton, Keys, Field, Menu, MenuItem, PersonMenu, Empty, agentLine, sessionsOf } from './ui.js';
+import { SessionArea, SessionTabs, StartHere } from './sessions.js';
 
 const taskLink = (id) => html`<a class="task-link" href="#task/${id}">${task(id)?.title}</a>`;
 const Header = ({ title, children, back }) => html`<header class="bar">${back}<h1>${title}</h1><div class="bar-end">${children}</div></header>`;
@@ -11,14 +12,15 @@ const Header = ({ title, children, back }) => html`<header class="bar">${back}<h
 function Waiting() {
   const rows = app.state.agents.filter((a) => a.now.state === 'waiting').sort((a, b) => a.now.since - b.now.since);
   if (!rows.length) return null;
-  const what = { approval: 'needs approval', answer: 'asked a question', agreement: 'disagrees', review: 'finished, needs a review' };
+  const what = { approval: 'needs approval', answer: 'asked a question', agreement: 'disagrees', review: 'finished, needs a review', reply: 'is waiting for a reply' };
   return html`<section class="waiting"><h2>Held up</h2><ul>${rows.map((a) => {
     const { on, for: kind, ref, since: at } = a.now;
     const yours = isMe(on);
+    const here = kind === 'reply' && sessionsOf().find((x) => x.agent === a.id);
     return html`<li key=${a.id} class=${yours ? 'yours' : ''}>
       <${Who} id=${a.id} /><span class="cord" aria-hidden="true"><svg viewBox="0 0 120 20" preserveAspectRatio="none"><path d="M0 10 C 40 -6, 80 26, 120 10" /></svg></span><${Who} id=${on} />
       <span class="reason">${what[kind]}<small>${since(at)}</small></span>
-      ${yours ? html`<${Button} kind="primary small" onClick=${() => go(`inbox/${ref}`)}>${{ approval: 'Decide', answer: 'Answer', agreement: 'Decide', review: 'Review' }[kind]}<//>` : html`<span />`}
+      ${yours && (kind !== 'reply' || here) ? html`<${Button} kind="primary small" onClick=${() => go(here ? `task/${here.task}/${here.id}` : `inbox/${ref}`)}>${{ approval: 'Decide', answer: 'Answer', agreement: 'Decide', review: 'Review', reply: 'Open' }[kind]}<//>` : html`<span />`}
     </li>`;
   })}</ul></section>`;
 }
@@ -45,7 +47,7 @@ function PersonRow({ m }) {
         ${(isMe(a.owner) || isMe(s.owner)) && html`<${Menu} align="right" label="Options for ${a.name}" trigger=${html`<${Icon} name="chevron-down" />`}><${MenuItem} icon="plug" danger onClick=${() => openDialog('confirm', { title: `Disconnect ${a.name}?`, text: 'Its token stops working straight away and its open requests are withdrawn.', action: 'Disconnect', run: () => act('revoke', { id: a.id }) })}>Disconnect<//><//>`}
       </div>`)}
       ${!items.length && !theirs.length && html`<p class="soft">${leads.length ? html`Leads ${leads.slice(0, 2).map((b, i) => html`${i ? ', ' : ''}${taskLink(b.id)}`)}` : isMe(m.id) ? 'No work here yet.' : 'No work or agents here yet.'}</p>`}
-      ${isMe(m.id) && !theirs.length && s.members.length > 1 && s.briefs.length > 0 && html`<${Button} icon="plug" kind="small" onClick=${() => openDialog('connect')}>Connect your agent<//>`}
+      ${isMe(m.id) && !theirs.length && s.members.length > 1 && s.briefs.length > 0 && !native && html`<${Button} icon="plug" kind="small" onClick=${() => openDialog('connect')}>Connect your agent<//>`}
     </div>
   </li>`;
 }
@@ -89,11 +91,12 @@ function Start() {
   const steps = [
     [s.members.length > 1, 'Invite your teammates', 'Send one link. Everyone who opens it joins this team.', 'Invite', 'user-plus', () => openDialog('invite')],
     [s.briefs.length > 0, 'Write the first task', 'Say what you want and how you will check it.', 'New task', 'plus', () => openDialog('task')],
-    [s.agents.some((a) => a.connected), 'Connect your agent', 'Claude Code, Codex, Gemini, Kimi, Qwen and others.', 'Connect', 'plug', () => openDialog('connect')],
+    native ? [s.agents.some((a) => a.connected), 'Start an agent on it', 'Claude, Codex, Gemini, Kimi, Qwen and others run inside AIteam.', 'Start', 'play', () => (tasksOpen()[0] ? openDialog('start', { id: tasksOpen()[0].id }) : openDialog('task'))]
+      : [s.agents.some((a) => a.connected), 'Connect your agent', 'Claude Code, Codex, Gemini, Kimi, Qwen and others.', 'Connect', 'plug', () => openDialog('connect')],
   ];
   if (steps.every(([done]) => done) || s.info.demo) return null;
   const next = steps.findIndex(([done]) => !done);
-  return html`<section class="start"><h2>Get your team working together</h2><ol>${steps.map(([done, title, text, label, icon, run], i) => html`<li class=${done ? 'done' : ''}><${Icon} name=${done ? 'circle-check' : 'circle'} size=${20} /><div><h3>${title}</h3><p>${text}</p></div>${!done && html`<${Button} icon=${icon} kind=${i === next ? 'primary' : ''} onClick=${run}>${label}<//>`}</li>`)}</ol>
+  return html`<section class="checklist"><h2>Get your team working together</h2><ol>${steps.map(([done, title, text, label, icon, run], i) => html`<li class=${done ? 'done' : ''}><${Icon} name=${done ? 'circle-check' : 'circle'} size=${20} /><div><h3>${title}</h3><p>${text}</p></div>${!done && html`<${Button} icon=${icon} kind=${i === next ? 'primary' : ''} onClick=${run}>${label}<//>`}</li>`)}</ol>
     ${native && html`<p class="soft">Want to look around first? <button type="button" class="text-button" onClick=${() => native.openDemo()}>Watch the demo</button></p>`}</section>`;
 }
 
@@ -253,7 +256,8 @@ function Discussion({ b }) {
       <${IconButton} icon="send-horizontal" label="Send" disabled=${!text.trim()} onClick=${send} /></div></aside>`;
 }
 
-export function TaskView({ id }) {
+export function TaskView({ id, sub }) {
+  const [all, setAll] = useState(false);
   const b = task(id);
   if (!b) return html`<div class="scroll"><${Empty} icon="search" title="This task is not here">It may belong to another team.<//></div>`;
   const waiting = requests().filter((x) => x.brief === id);
@@ -263,15 +267,17 @@ export function TaskView({ id }) {
   const free = app.state.agents;
   return html`<${Header} title=${b.title}><span class="tag ${b.status}">${TASK_STATUS[b.status]}</span>
       <${PersonMenu} align="right" value=${b.lead} label="Lead: ${nameOf(b.lead)}. Change" onPick=${(lead) => act('edit', { id, lead })}><${Avatar} id=${b.lead} size=${22} /><span>${isMe(b.lead) ? 'You lead' : `${nameOf(b.lead)} leads`}</span><//>
-      <${Menu} align="right" label="Agents on this task" trigger=${on.length ? html`<${Faces} ids=${on} label="Agents:" />` : html`<${Icon} name="plug" /><span>Add an agent</span>`}>
-        ${free.length ? free.map((a) => html`<${MenuItem} key=${a.id} checked=${b.agents.includes(a.id)} onClick=${() => toggle(a.id)}><${Avatar} id=${a.id} size=${22} /> ${a.name}<//>`) : html`<${MenuItem} icon="plug" onClick=${() => openDialog('connect')}>Connect an agent<//>`}<//>
+      ${(on.length > 0 || !native) && html`<${Menu} align="right" label="Agents on this task" trigger=${on.length ? html`<${Faces} ids=${on} label="Agents:" />` : html`<${Icon} name="plug" /><span>Add an agent</span>`}>
+        ${free.length ? free.map((a) => html`<${MenuItem} key=${a.id} checked=${b.agents.includes(a.id)} onClick=${() => toggle(a.id)}><${Avatar} id=${a.id} size=${22} /> ${a.name}<//>`) : html`<${MenuItem} icon="plug" onClick=${() => openDialog('connect')}>Connect an agent<//>`}<//>`}
       ${b.status !== 'done' && html`<${IconButton} icon="pencil" label="Edit task" onClick=${() => openDialog('task', { id })} />`}<//>
-    <div class="split"><div class="scroll main-col">
+    <${SessionTabs} id=${id} current=${sub} all=${all} onAll=${() => setAll(!all)} />
+    ${sub ? html`<${SessionArea} id=${id} current=${sub} all=${all} Talk=${Discussion} />` : html`<div class="split"><div class="scroll main-col">
       ${waiting.length > 0 && html`<a class="banner" href="#inbox/${waiting[0].id}"><${Icon} name="clock" /><span><b>${waiting.length === 1 ? '1 request is waiting' : `${waiting.length} requests are waiting`}</b> for ${[...new Set(waiting.map((x) => you(x.for)))].join(' and ')}</span><span class="push">Open</span></a>`}
+      <${StartHere} b=${b} />
       <dl class="goal">${[['Goal', b.goal], ['Done when', b.done_when], ['Limits', b.constraints]].filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
       <${Items} b=${b} /><${Decisions} b=${b} />
       ${last && html`<section><h2>Handed over</h2><div class="handed"><p><${Who} id=${last.by} /> <time>${ago(last.at)}</time></p><p>${last.summary}</p><p class="soft">${{ open: `Waiting for ${you(last.for)} to review it.`, accepted: `${You(last.reviewedBy)} accepted it.`, changes: `${You(last.reviewedBy)} asked for changes: ${last.note}` }[last.status]}</p></div></section>`}
-    </div><${Discussion} key=${id} b=${b} /></div>`;
+    </div><${Discussion} key=${id} b=${b} /></div>`}`;
 }
 
 // ---- settings --------------------------------------------------------------

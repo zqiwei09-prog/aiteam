@@ -24,3 +24,15 @@ test('cloud agents are warned about addresses they cannot reach', () => {
   assert.match(setup('grokbot', { ...at, url: 'http://10.0.0.5:4317' }).warning, /public https/);
   assert.equal(setup('claude', { ...at, url: 'http://localhost:4317' }).warning, undefined);
 });
+
+test('Claude Code is connected for every folder, with help for the errors people hit', () => {
+  const s = setup('claude', at);
+  assert.match(s.copy, /^claude mcp add --scope user /);
+  assert.doesNotMatch(s.intro, /project folder/);
+  assert.ok(s.notes.some((n) => n.includes('command not found')));
+  assert.ok(s.notes.some((n) => n.includes('already exists')));
+});
+
+test('notes are separate sentences, never lists or single letters', () => {
+  for (const tool of TOOLS) for (const n of setup(tool.id, at).notes) assert.ok(typeof n === 'string' && n.length > 10, tool.id);
+});

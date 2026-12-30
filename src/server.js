@@ -34,7 +34,7 @@ const HUMAN = {
   revoke: (s, me, b) => s.revokeAgent(me, b),
 };
 const AGENT = {
-  ...Object.fromEntries(['checkin', 'decide', 'concede', 'ask', 'answer', 'gate', 'deliver', 'sync', 'comment'].map((k) => [k, (s, me, b) => s[k](me, b)])),
+  ...Object.fromEntries(['checkin', 'decide', 'concede', 'ask', 'answer', 'gate', 'deliver', 'sync', 'comment', 'beat'].map((k) => [k, (s, me, b) => s[k](me, b)])),
   item: (s, me, b) => (b.id ? s.changeItem(me, { id: b.id, status: b.status }) : s.addItem(me, { brief: b.brief, text: b.text, owner: me })),
 };
 const API_VERSION = 2; // raise when an older window could no longer work with this server
@@ -107,7 +107,8 @@ export function serveInterface(req, res) {
 function secure(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  // The terminal sets its colours and sizes with style elements it creates itself.
+  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
 }
 
 /** `inviteLink` turns an invitation secret into a link, and makes this team reachable if it is not yet. */

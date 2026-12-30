@@ -1,6 +1,7 @@
-import { html, useState, useEffect, useRef, native, app, api, act, go, toast, openDialog, closeDialog, isMe, nameOf, task, requests,
+import { html, useState, useEffect, useRef, native, app, api, act, go, toast, openDialog, closeDialog, isMe, nameOf, task, requests, sessionsOf,
   Icon, Avatar, Button, Field, CopyBox, PersonMenu } from './ui.js';
 import { TOOLS, setup } from './tools.js';
+import { StartDialog } from './sessions.js';
 
 const form = (fn) => (e) => { e.preventDefault(); return fn(Object.fromEntries(new FormData(e.target))); };
 
@@ -86,7 +87,7 @@ function ConnectDialog() {
         <${Field} label="Name"><input name="name" required maxlength="40" autocomplete="off" autofocus value=${suggestion} aria-invalid=${Boolean(error)} /><//>${error && html`<p class="notice" role="alert">${error}</p>`}
         <footer><button class="button primary" type="submit"><span>Continue</span></button><${Button} icon="arrow-left" onClick=${() => { setTool(null); setError(''); }}>Choose another tool<//></footer></form>`;
   }
-  return html`<h2>Connect an agent</h2><p>Your agent stays in its own tool. Which one do you use?</p>
+  return html`<h2>Connect an agent that runs elsewhere</h2><p>${native ? 'Agents on this Mac are easier: open a task and choose “Start an agent”. Use this for desktop apps and agents on other machines.' : 'Your agent stays in its own tool. Which one do you use?'}</p>
     <div class="search"><${Icon} name="search" /><input type="search" aria-label="Find a tool" placeholder="Claude Code, Codex, Kimi…" autofocus value=${find} onInput=${(e) => setFind(e.target.value)} /></div>
     <ul class="tools">${list.map((t) => html`<li key=${t.id}><button type="button" onClick=${() => setTool(t)}><b>${t.name}</b><small>${t.maker}</small></button></li>`)}</ul>
     ${!list.length && html`<p class="soft">Not on the list? Clear the search and choose “Other tool”. Anything that supports MCP works.</p>`}
@@ -128,6 +129,7 @@ function PaletteDialog() {
     { label: 'Team', icon: 'users', run: () => go('team') }, { label: 'Inbox', icon: 'inbox', run: () => go('inbox') },
     ...requests().filter((x) => isMe(x.for)).map((x) => ({ label: x.action ?? x.text ?? x.summary ?? `Choose: ${x.topic}`, kind: 'Waiting for you', icon: 'clock', run: () => go(`inbox/${x.id}`) })),
     ...app.state.briefs.map((b) => ({ label: b.title, kind: 'Task', icon: b.status === 'done' ? 'circle-check' : 'circle-dot', run: () => go(`task/${b.id}`) })),
+    ...sessionsOf().map((x) => ({ label: x.name, kind: `Agent on ${app.state.briefs.find((b) => b.id === x.task)?.title}`, icon: 'square-terminal', run: () => go(`task/${x.task}/${x.id}`) })),
     { label: 'New task', icon: 'plus', run: () => openDialog('task') }, { label: 'Invite people', icon: 'user-plus', run: () => openDialog('invite') },
     { label: 'Connect an agent', icon: 'plug', run: () => openDialog('connect') }, { label: 'Set your status', icon: 'pencil', run: () => openDialog('status') }, { label: 'Settings', icon: 'settings', run: () => go('settings') },
   ];
@@ -144,7 +146,7 @@ function PaletteDialog() {
     ${!hits.length && html`<p class="soft pad">Nothing matches “${find}”.</p>`}`;
 }
 
-const DIALOGS = { invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog };
+const DIALOGS = { invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog, start: StartDialog };
 
 export function Dialog() {
   const box = useRef();

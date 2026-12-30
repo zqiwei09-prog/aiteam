@@ -83,6 +83,23 @@ export async function handleRpc(msg, call) {
   }
 }
 
+/** For tools without MCP: every function as a shell command, such as `aiteam checkin '{"doing":"…"}'`. */
+export async function runCommand(name, input, { url, token, print = console.log }) {
+  const known = TOOLS.find((t) => t.name === name);
+  if (!known) {
+    const line = (t) => `aiteam ${t.name} '${JSON.stringify(Object.fromEntries(Object.entries(t.inputSchema.properties).map(([k, v]) => [k, v.enum ? v.enum.join('|') : v.type === 'array' ? [] : v.type === 'boolean' ? true : `${t.inputSchema.required.includes(k) ? '' : 'optional: '}${v.description}`])))}'\n    ${t.description}`;
+    print(`${INSTRUCTIONS}\n\nRun a function like this. The part in quotes is JSON; leave out what you do not need.\n\n${TOOLS.map(line).join('\n\n')}`);
+    return name === 'help' ? 0 : 1;
+  }
+  let args;
+  try { args = input ? JSON.parse(input) : {}; } catch { print('The part after the function name must be valid JSON in single quotes. Run `aiteam help` for examples.'); return 1; }
+  const res = await fetch(new URL(`/api/agent/${name}`, url), { method: 'POST', body: JSON.stringify(args), headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(55_000) }).catch(() => null);
+  if (!res) { print('Cannot reach AIteam. Carry on, but do not take any action that needs approval.'); return 1; }
+  const out = await res.json();
+  print(res.ok ? JSON.stringify(out, null, 1) : out.error);
+  return res.ok ? 0 : 1;
+}
+
 /** For tools that can only start a local command: JSON-RPC over stdio, forwarded to the server. */
 export function runMcp({ url, token, input = process.stdin, output = process.stdout }) {
   const send = (msg) => msg && output.write(JSON.stringify(msg) + '\n');

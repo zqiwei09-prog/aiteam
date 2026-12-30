@@ -8,6 +8,7 @@ export const GATE_KINDS = ['deploy', 'spend', 'delete', 'send', 'access', 'merge
 export const MAX_DEPTH = 3; // follow-up questions before a human is pulled in
 const INVITE_DAYS = 7;
 const QUIET_AFTER_MS = 15 * 60_000; // an agent that has not called for this long is shown as quiet
+const BEAT_LASTS_MS = 3 * 60_000;
 const ITEM_STATES = ['todo', 'doing', 'done'];
 // What the activity feed shows. Everything else is bookkeeping.
 const FEED = new Set(['member.added', 'member.removed', 'agent.connected', 'agent.checkin', 'brief.created', 'brief.changed', 'item.added', 'item.changed', 'comment.added',
@@ -71,6 +72,7 @@ export class Store extends EventEmitter {
     this.invite = null;
     this.live = new Map(); // who is here right now; never written to disk
     this.pulse = new Map(); // last call from each agent; never written to disk
+    this.beats = new Map(); // what AIteam on the agent's own computer sees it doing; never written to disk
     this.policy = Object.fromEntries(GATE_KINDS.map((k) => [k, 'ask']));
     if (file) this.load();
   }
@@ -254,6 +256,14 @@ export class Store extends EventEmitter {
     if (this.now() - before > 60_000) this.emit('presence');
   }
 
+  /** Sent by the AIteam app that runs the agent. It says that something happens, never what. */
+  beat(agent, { state }) {
+    if (!['starting', 'working', 'your_turn', 'stopped'].includes(state)) throw new RuleError('Unknown state.');
+    const before = this.beats.get(agent);
+    this.beats.set(agent, { state, at: this.now(), since: before?.state === state ? before.since : this.now() });
+    if (before?.state !== state) this.emit('presence');
+  }
+
   addAgent(owner, { name, client }) {
     const label = text(name, 'name', { max: 40 });
     if (this.taken(label)) throw new RuleError(`The name "${label}" is already used in this team.`, 409);
@@ -415,6 +425,12 @@ export class Store extends EventEmitter {
     const r = mine(this.deliveries);
     if (r) return { state: 'waiting', for: 'review', on: this.responsible(r), ref: r.id, since: r.at };
     const heard = Math.max(this.pulse.get(a.id) ?? 0, a.status?.at ?? 0);
+    const beat = this.beats.get(a.id);
+    if (beat && this.now() - beat.at < BEAT_LASTS_MS) {
+      if (beat.state === 'your_turn') return { state: 'waiting', for: 'reply', on: a.owner, since: beat.since };
+      if (beat.state !== 'stopped') return { state: 'working', heard: beat.at };
+      if (heard <= beat.at) return { state: 'idle', heard };
+    }
     if (!a.status) return { state: 'idle', heard };
     return { state: this.now() - heard > QUIET_AFTER_MS ? 'quiet' : 'working', heard };
   }
