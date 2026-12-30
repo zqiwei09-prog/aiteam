@@ -1,14 +1,17 @@
 AIteam for Mac, an early prototype. Needs macOS 13 (Ventura) or later.
 
-**New in 0.5:** AIteam is now a workspace for the whole team.
+**New in 0.6:** Chinese and English, DeepSeek, a shared library, and speaking instead of typing.
 
-- Give tasks to teammates, with a status everyone sees, and hand them over with all files and history
-- See which model did what, step by step, with every stage result and file version
-- Build workflows that run over several people's computers, with checks that can send work back
-- Use teammates' agents, with their consent, and let agents plan and divide work themselves
-- A board with the whole team's progress
+- **Chinese and English.** Switch in Settings or on the first screen. It follows your Mac by default.
+- **DeepSeek** as an agent of its own, with your API key. Claude and Gemini accept API keys too.
+- **A library for the whole team:** a knowledge base that agents search and add to, a graph of how pages belong together, skills every agent follows, and plugins (MCP servers) with each person's own keys.
+- **Voice input** in 63 languages. Speech stays on your Mac where macOS has the language installed, such as Mandarin or US English on ours.
+- **More control for each conversation:** the model, how hard it thinks, what it may change, more folders, and requests that repeat.
+- **A new board:** drag cards, undo, filter, select several, and switch between board, list and timeline.
 
-**Security:** agents that use the Agent Client Protocol (Gemini, Antigravity, Kimi, Qwen, Grok, MiniMax, OpenCode) could run a command without asking when it mentioned the AIteam folder. This is fixed. Version 0.4 was never published, so no released version has this problem.
+**New since 0.2:** talk to agents in plain language inside AIteam, use teammates' agents with their consent, hand tasks over with all files and history, and build workflows that run over several people's computers.
+
+**Fixed:** a form could lose what you typed when news from the team arrived.
 
 - **Apple chip (M1 or later):** download the file ending in `arm64.dmg`
 - **Intel Mac:** download the file ending in `x64.dmg`. This version has not been tested on a real Intel Mac.

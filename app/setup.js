@@ -14,7 +14,8 @@ const shell = () => (/\/(zsh|bash)$/.test(process.env.SHELL ?? '') ? process.env
 const plain = (s) => s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\x1b[[(][0-9;?<>=]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
 
 export class Setup extends EventEmitter {
-  constructor({ proxy }) { super(); this.proxy = proxy; this.paths = {}; this.jobs = new Map(); }
+  /** `keys` holds API keys people entered here, by agent: { get(id), set(id, value) }. */
+  constructor({ proxy, keys }) { super(); this.proxy = proxy; this.keys = keys; this.paths = {}; this.jobs = new Map(); }
 
   /** The environment of the person's own terminal, so agents find the same programs and settings. */
   async env() {
@@ -32,6 +33,14 @@ export class Setup extends EventEmitter {
     return env;
   }
 
+  /** The API key a person entered for an agent, as the variable its program reads. */
+  keyFor(id) { const { key } = agentTool(id); const value = key && this.keys?.get(id); return value ? { [key.env]: value } : {}; }
+  setKey(id, value) {
+    if (!agentTool(id).key) throw new Error('This agent has no API key.');
+    this.keys.set(id, String(value ?? '').trim());
+    if (value) { this.jobs.set(id, { kind: 'signin', state: 'done', screen: '' }); this.report(id); this.jobs.delete(id); }
+  }
+
   find(tool, env) {
     const places = [...(env.PATH ?? '').split(':').filter(Boolean).map((d) => path.join(d, tool.bin)), ...tool.also];
     return places.find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; } }) ?? null;
@@ -46,9 +55,9 @@ export class Setup extends EventEmitter {
       let needs = bin ? null : 'install';
       if (bin && tool.signedIn) {
         const { out, code } = await run(bin, tool.signedIn.args, { env, timeout: 12_000 }).then((r) => ({ out: r.stdout + r.stderr, code: 0 }), (err) => ({ out: `${err.stdout ?? ''}${err.stderr ?? ''}`, code: err.code ?? 1 }));
-        try { if (!tool.signedIn.read(out, code) && !hasKey(tool, env)) needs = 'signin'; } catch { /* unclear: the conversation will tell */ }
+        try { if (!tool.signedIn.read(out, code) && !hasKey(tool, env) && !this.keys?.get(tool.id)) needs = 'signin'; } catch { /* unclear: the conversation will tell */ }
       }
-      return { id: tool.id, name: tool.name, product: tool.product, maker: tool.maker, hands: Boolean(tool.hands), needs };
+      return { id: tool.id, name: tool.name, product: tool.product, maker: tool.maker, hands: Boolean(tool.hands), needs, key: tool.key ? { page: tool.key.page, only: !tool.login && !tool.method, saved: Boolean(this.keys?.get(tool.id)) } : null };
     }));
   }
 
@@ -80,6 +89,7 @@ export class Setup extends EventEmitter {
     const tool = agentTool(id);
     const bin = await this.bin(id);
     if (!bin) { await this.install(id); return; }
+    if (!tool.login && !tool.method) { this.jobs.set(id, { kind: 'key', state: 'waiting', screen: '' }); this.report(id); return; } // the window asks for the key
     if (tool.method) { this.emit('method', id); return; } // started through a conversation, see chats.js
     await this.start(id, 'signin', [bin, tool.login], tool.hands);
   }

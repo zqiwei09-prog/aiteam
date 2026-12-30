@@ -24,3 +24,11 @@ test('nothing on this Mac is open to the network unless the person says so', () 
   assert.match(defaults, /share: false/);
   assert.match(main, /settings\.share \? '0\.0\.0\.0' : '127\.0\.0\.1'/);
 });
+
+test('the window asks for what it missed, after it has started listening', () => {
+  // Without this, conversations from before a restart have no agents, and an invitation that was opened is lost.
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const at = source.indexOf('native.ready()');
+  assert.ok(at > 0);
+  for (const name of ['onUpdate', 'onTeams', 'onInvite', 'onChats', 'onChat', 'onJob', 'onVoice']) { const heard = source.indexOf(`native.${name}(`); assert.ok(heard > 0 && heard < at, name); }
+});

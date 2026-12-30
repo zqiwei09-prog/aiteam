@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { redactDeep } from './redact.js';
 import { RuleError, list, text } from './rules.js';
+import { Library } from './library.js';
 import { FREE_RUNS, Work } from './work.js';
 
 export { RuleError };
@@ -18,7 +19,7 @@ const ITEM_STATES = ['todo', 'doing', 'done'];
 // What the activity feed shows. Everything else is bookkeeping.
 const FEED = new Set(['member.added', 'member.removed', 'agent.connected', 'agent.checkin', 'brief.created', 'brief.changed', 'item.added', 'item.changed', 'comment.added',
   'decision.made', 'conflict.opened', 'conflict.settled', 'question.asked', 'question.answered', 'question.escalated', 'gate.requested', 'gate.decided', 'delivery.made', 'delivery.reviewed',
-  'handover.made', 'handover.answered', 'stage.done', 'job.asked', 'brief.phase']);
+  'handover.made', 'handover.answered', 'stage.done', 'job.asked', 'brief.phase', 'page.saved', 'skill.saved', 'plugin.saved']);
 
 const hash = (token) => createHash('sha256').update(token).digest('hex');
 const newToken = (prefix) => prefix + randomBytes(24).toString('base64url');
@@ -61,6 +62,10 @@ class Base extends EventEmitter {
     this.runs = new Map(); // what an agent did in one go
     this.jobs = new Map(); // requests to an agent on somebody's computer
     this.templates = new Map();
+    this.pages = new Map();
+    this.pagesSeq = 0;
+    this.skills = new Map();
+    this.plugins = new Map();
     this.feed = [];
     this.team = null;
     this.invite = null;
@@ -130,6 +135,7 @@ class Base extends EventEmitter {
       case 'agent.seen': this.agents.get(by).seen = data.upTo; break;
       case 'policy.set': this.policy[data.kind] = data.mode; break;
       case 'brief.created': put(this.briefs, 'b', { status: 'open', lead: data.lead ?? by, agents: data.agents ?? [], flow: null, autoRuns: 0, budget: FREE_RUNS }); break;
+      case 'brief.placed': this.briefs.get(data.id).order = data.order; break;
       case 'brief.phase': patch(this.briefs, data.id, { ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)), ...(data.flow && { flowAt: at }) }); break;
       case 'brief.changed': patch(this.briefs, data.id, data); break;
       case 'item.added': put(this.items, 'i', { status: 'todo' }); break;
@@ -181,6 +187,14 @@ class Base extends EventEmitter {
       case 'job.changed': patch(this.jobs, data.id, Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined))); break;
       case 'template.saved': put(this.templates, 't', {}); break;
       case 'template.removed': this.templates.delete(data.id); break;
+      case 'page.saved': { const old = this.pages.get(data.id); if (old) patch(this.pages, data.id, { ...data, by, at }); else put(this.pages, 'e', { first: at }); this.pagesSeq = seq; break; }
+      case 'page.checked': patch(this.pages, data.id, { checked: true }); break;
+      case 'page.removed': this.pages.delete(data.id); this.pagesSeq = seq; break;
+      case 'skill.saved': if (this.skills.has(data.id)) patch(this.skills, data.id, { ...data, by, at }); else put(this.skills, 'u', {}); break;
+      case 'skill.accepted': patch(this.skills, data.id, { status: 'ready' }); break;
+      case 'skill.removed': this.skills.delete(data.id); break;
+      case 'plugin.saved': if (this.plugins.has(data.id)) patch(this.plugins, data.id, { ...data, by, at }); else put(this.plugins, 'x', {}); break;
+      case 'plugin.removed': this.plugins.delete(data.id); break;
       default: throw Object.assign(new Error(`unknown event type "${type}"`), { newer: true });
     }
   }
@@ -353,7 +367,7 @@ class Base extends EventEmitter {
     });
   }
 
-  changeBrief(member, { id, lead, agents, title, goal, done_when, constraints, due, autonomy }) {
+  changeBrief(member, { id, lead, agents, title, goal, done_when, constraints, due, autonomy, priority, labels }) {
     const b = this.brief(this.find(this.briefs, id, 'task').id);
     const next = { id: b.id };
     if (lead !== undefined) next.lead = this.person(lead);
@@ -364,7 +378,22 @@ class Base extends EventEmitter {
     if (constraints !== undefined) next.constraints = text(constraints, 'constraints', { max: 2000, required: false });
     if (due !== undefined) next.due = this.day(due);
     if (autonomy !== undefined) next.autonomy = autonomy === 'free' ? 'free' : 'ask';
+    if (priority !== undefined) next.priority = this.rankOf(priority);
+    if (labels !== undefined) next.labels = this.labelsOf(labels);
     this.commit('brief.changed', member, next);
+  }
+  rankOf(priority) { if (![0, 1, 2, 3].includes(Number(priority))) throw new RuleError('priority must be 0 (low) to 3 (urgent).'); return Number(priority); }
+  labelsOf(labels) { return [...new Set(list(labels, 'labels', 6).map((l) => text(l, 'label', { max: 24 }).replace(/^#/, '')))]; }
+
+  /** Moves a card on the board. The states an answer from somebody else decides cannot be reached by dragging. */
+  moveBrief(member, { id, status, order }) {
+    const b = this.find(this.briefs, id, 'task');
+    if (order !== undefined && Number.isFinite(order)) this.commit('brief.placed', member, { id, order });
+    if (status === undefined || status === b.status) return;
+    if (b.status === 'assigned') throw new RuleError(`${this.nameOf(b.lead)} has not taken this task on yet.`, 409);
+    if (!['open', 'stage', 'review', 'done'].includes(status)) throw new RuleError('A task gets there when you give it to somebody.', 409);
+    if (status === 'done' || b.status === 'done') { this.finish(member, { id, done: status === 'done' }); if (status !== 'done' && status !== 'open') this.commit('brief.phase', member, { id, status }); return; }
+    this.commit('brief.phase', member, { id, status });
   }
 
   day(value) {
@@ -486,7 +515,7 @@ class Base extends EventEmitter {
     return { state: this.now() - heard > QUIET_AFTER_MS ? 'quiet' : 'working', heard };
   }
 
-  createBrief(member, { title, goal, done_when, constraints, lead, agents, due, autonomy, note }) {
+  createBrief(member, { title, goal, done_when, constraints, lead, agents, due, autonomy, note, priority = 1, labels }) {
     const id = this.nextId('b');
     this.commit('brief.created', member, {
       id,
@@ -498,6 +527,8 @@ class Base extends EventEmitter {
       agents: this.agentIds(agents),
       due: this.day(due),
       autonomy: autonomy === 'free' ? 'free' : 'ask',
+      priority: this.rankOf(priority),
+      labels: this.labelsOf(labels),
     });
     // A task for someone else waits until that person takes it.
     if (lead && this.person(lead) !== member) this.commit('handover.made', member, { id: this.nextId('h'), brief: id, from: member, to: lead, first: true, note: text(note, 'note', { max: 2000, required: false }) });
@@ -802,11 +833,11 @@ class Base extends EventEmitter {
       }),
       agents: all(this.agents).filter((a) => !a.revoked).map((a) => ({ ...strip(a), now: this.agentState(a) })),
       names: Object.fromEntries([...all(this.members), ...all(this.agents)].map((x) => [x.id, x.name])),
-      ...this.workView(),
+      ...this.workView(), ...this.libraryView(),
       briefs: all(this.briefs), decisions: all(this.decisions), items: all(this.items).map((i) => ({ ...i, result: i.result?.slice(0, 1200), ready: this.briefs.get(i.brief).flow === 'running' && this.stepReady(i) })), comments: all(this.comments).slice(-300), feed: this.feed,
       questions: all(this.questions).map(routed), conflicts: all(this.conflicts).map(routed), gates: all(this.gates).map(routed), deliveries: all(this.deliveries).map(routed),
     };
   }
 }
 
-export class Store extends Work(Base) {}
+export class Store extends Library(Work(Base)) {}

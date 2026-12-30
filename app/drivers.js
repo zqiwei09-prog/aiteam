@@ -1,6 +1,7 @@
 // Holds a conversation with an agent program. Every driver has the same few methods and reports the same events:
 //   session {id}          the conversation can be continued later with this id
 //   model {name}          which model answers
+//   options {models, efforts, model, effort}   what the person can choose, as [{id, name, about}]
 //   text {id, delta}      part of a message to the person; a new id starts a new message
 //   step {id, title, kind, status, detail}   something the agent does: read, edit, run, search, think, other
 //   ask {id, title, detail, kind, always}    needs the person's permission; answer with respond()
@@ -8,6 +9,7 @@
 //   problem {text, signIn}  the turn failed; signIn is true when the person has to sign in first
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -15,6 +17,9 @@ import { TOOLS } from '../src/mcp.js';
 
 const SIGN_IN = /not logged in|log ?in|authenticat|sign ?in|unauthorized|api key|\b401\b|credential/i;
 const short = (s, n = 160) => { const one = String(s ?? '').replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n)}…` : one; };
+
+/** Where a path really leads, also when the file is not there yet. A link inside a folder must not open the way out of it. */
+const real = (at) => { try { return fs.realpathSync(at); } catch { const up = path.dirname(at); return up === at ? at : path.join(real(up), path.basename(at)); } };
 
 /** A program that reads and writes one JSON message per line. */
 class Program extends EventEmitter {
@@ -72,8 +77,17 @@ class Program extends EventEmitter {
   }
 }
 
+/**
+ * Options of every driver:
+ *   mode     'ask' before every change, 'folder' for free work in the task's folder, 'read' for looking only
+ *   places   more folders, as [{path, write}]
+ *   plugins  more MCP servers, as [{name, url, headers}] or [{name, command, args, env}]
+ *   model, effort   as the program itself names them, or nothing for its own default
+ */
 class Driver extends EventEmitter {
-  constructor(options) { super(); Object.assign(this, options); this.asks = new Map(); }
+  constructor(options) { super(); Object.assign(this, { mode: 'folder', places: [], plugins: [], ...options }); this.asks = new Map(); }
+  /** Is this path in a folder the agent may read, or change? */
+  within(at, write = false) { const to = real(at); return [{ path: this.cwd, write: true }, ...this.places].some((p) => { const from = real(p.path); return (p.write || !write) && (to === from || to.startsWith(from + path.sep)); }); }
   run(args) {
     this.program = new Program({ command: this.bin, args, cwd: this.cwd, env: this.env });
     this.program.on('message', (m) => { try { this.hear(m); } catch (err) { console.error('Could not read a message from the agent:', err); } });
@@ -89,11 +103,18 @@ class Driver extends EventEmitter {
 
 const CLAUDE_STEPS = { Read: 'read', Glob: 'search', Grep: 'search', LS: 'read', Write: 'edit', Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Bash: 'run', WebFetch: 'web', WebSearch: 'web', Agent: 'think', Task: 'think', Skill: 'think' };
 
+const choices = (...ids) => ids.map((id) => ({ id, name: id[0].toUpperCase() + id.slice(1) }));
+
 export class ClaudeDriver extends Driver {
+  /** Claude Code always knows these short names, whatever the current versions are. */
+  static async options() { return { models: choices('fable', 'opus', 'sonnet', 'haiku'), efforts: choices('low', 'medium', 'high', 'xhigh', 'max') }; }
   async start() {
     this.run(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-      ...(this.resume ? ['--resume', this.resume] : []), '--permission-mode', this.careful ? 'default' : 'acceptEdits', '--permission-prompt-tool', 'mcp__aiteam_permission__ask',
-      '--append-system-prompt', this.introduction, '--mcp-config', this.config, '--allowedTools', 'mcp__aiteam', '--disallowedTools', 'AskUserQuestion']);
+      ...(this.resume ? ['--resume', this.resume] : []), '--permission-mode', this.mode === 'folder' ? 'acceptEdits' : 'default', '--permission-prompt-tool', 'mcp__aiteam_permission__ask',
+      ...(this.model ? ['--model', this.model] : []), ...(this.effort ? ['--effort', this.effort] : []),
+      ...this.places.flatMap((p) => ['--add-dir', p.path]),
+      '--append-system-prompt', this.introduction, '--mcp-config', this.config, '--allowedTools', 'mcp__aiteam',
+      '--disallowedTools', ['AskUserQuestion', ...(this.mode === 'read' ? ['Write', 'Edit', 'NotebookEdit', 'Bash'] : []), ...this.places.filter((p) => !p.write).map((p) => `Edit(/${p.path}/**)`)].join(',')]);
   }
   send(text) { this.program.write({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }); }
   hear(m) {
@@ -137,12 +158,26 @@ export function describeClaude(name, input = {}, cwd = '') {
 // ---- Codex -----------------------------------------------------------------
 
 export class CodexDriver extends Driver {
+  static async options(setup) {
+    const d = new CodexDriver(setup);
+    d.on('end', () => {});
+    d.run(['app-server']);
+    try {
+      await d.program.call('initialize', { clientInfo: { name: 'aiteam', title: 'AIteam', version: setup.version } });
+      d.program.write({ jsonrpc: '2.0', method: 'initialized' });
+      const { data } = await d.program.call('model/list', {});
+      const shown = data.filter((m) => !m.hidden);
+      const first = shown.find((m) => m.isDefault) ?? shown[0];
+      return { models: shown.map((m) => ({ id: m.model, name: m.displayName, about: m.description })), model: first?.model, efforts: choices(...first.supportedReasoningEfforts.map((e) => e.reasoningEffort)), effort: first?.defaultReasoningEffort };
+    } finally { d.close(); }
+  }
   async start() {
     this.run(['app-server']);
     await this.program.call('initialize', { clientInfo: { name: 'aiteam', title: 'AIteam', version: this.version } });
     this.program.write({ jsonrpc: '2.0', method: 'initialized' });
-    const options = { cwd: this.cwd, approvalPolicy: this.careful ? 'untrusted' : 'on-request', sandbox: 'workspace-write', developerInstructions: this.introduction,
-      config: { mcp_servers: { aiteam: { url: this.mcp.url, bearer_token_env_var: 'AITEAM_TOKEN' } } } };
+    const options = { cwd: this.cwd, approvalPolicy: this.mode === 'ask' ? 'untrusted' : 'on-request', sandbox: this.mode === 'read' ? 'read-only' : 'workspace-write', developerInstructions: this.introduction, ...(this.model && { model: this.model }),
+      config: { ...(this.effort && { model_reasoning_effort: this.effort }), sandbox_workspace_write: { writable_roots: this.places.filter((p) => p.write).map((p) => p.path) },
+        mcp_servers: { aiteam: { url: this.mcp.url, bearer_token_env_var: 'AITEAM_TOKEN' }, ...Object.fromEntries(this.plugins.map((p) => [p.name, p.url ? { url: p.url, http_headers: p.headers ?? {} } : { command: p.command, args: p.args ?? [], env: p.env ?? {} }])) } } };
     const { thread, model } = this.resume ? await this.program.call('thread/resume', { threadId: this.resume, ...options }) : await this.program.call('thread/start', options);
     this.thread = thread.id;
     this.emit('session', { id: thread.id });
@@ -170,6 +205,7 @@ export class CodexDriver extends Driver {
   request({ id, method, params }) {
     const reply = (result) => this.program.write({ jsonrpc: '2.0', id, result });
     if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+      if (this.mode === 'read') { reply({ decision: 'decline' }); return; }
       const run = method.includes('command');
       const key = `ask-${id}`;
       this.asks.set(key, (answer) => reply({ decision: { yes: 'accept', always: 'acceptForSession', no: 'decline' }[answer] }));
@@ -210,17 +246,23 @@ export class AcpDriver extends Driver {
     this.run(this.args);
     const { authMethods = [], agentCapabilities = {} } = await this.program.call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'aiteam', title: 'AIteam', version: this.version } });
     this.methods = authMethods;
-    const place = { cwd: this.cwd, mcpServers: [{ type: 'http', name: 'aiteam', url: this.mcp.url, headers: [{ name: 'Authorization', value: `Bearer ${this.mcp.token}` }] }] };
+    const pairs = (o = {}) => Object.entries(o).map(([name, value]) => ({ name, value }));
+    const place = { cwd: this.cwd, mcpServers: [...(this.mcp.url ? [{ type: 'http', name: 'aiteam', url: this.mcp.url, headers: pairs({ Authorization: `Bearer ${this.mcp.token}` }) }] : []),
+      ...this.plugins.map((p) => (p.url ? { type: 'http', name: p.name, url: p.url, headers: pairs(p.headers) } : { name: p.name, command: p.command, args: p.args ?? [], env: pairs(p.env) }))] };
     try {
       if (this.resume && agentCapabilities.loadSession) {
         this.silent = true; // loading repeats the old conversation, which AIteam already shows
-        await this.program.call('session/load', { sessionId: this.resume, ...place });
+        const made = await this.program.call('session/load', { sessionId: this.resume, ...place });
         this.silent = false;
         this.session = this.resume;
+        await this.settle(made ?? {});
+      } else if (this.resume && agentCapabilities.sessionCapabilities?.resume) {
+        this.session = this.resume;
+        await this.settle(await this.program.call('session/resume', { sessionId: this.resume, ...place }) ?? {});
       } else {
         const made = await this.program.call('session/new', place);
         this.session = made.sessionId;
-        this.tellModel(made.models?.currentModelId ?? made.configOptions?.find((o) => o.category === 'model')?.currentValue);
+        await this.settle(made);
       }
     } catch (err) {
       this.silent = false;
@@ -229,6 +271,29 @@ export class AcpDriver extends Driver {
     }
     this.fresh = !this.resume;
     this.emit('session', { id: this.session });
+  }
+  static async options(setup) {
+    const d = new AcpDriver({ ...setup, mcp: { url: '', token: '' }, introduction: '' });
+    d.on('end', () => {});
+    let found = {};
+    d.on('options', (o) => { found = o; });
+    try { await d.start(); return found; } finally { d.close(); }
+  }
+  /** Tells what can be chosen, and applies what the person chose. Older programs list only models. */
+  async settle(made) {
+    const pick = (category) => made.configOptions?.find((o) => o.category === category && o.type === 'select');
+    const rows = (o) => (o?.options ?? []).flatMap((x) => x.options ?? [x]).map((x) => ({ id: x.value, name: x.name, about: x.description ?? undefined }));
+    const [m, e] = [pick('model'), pick('thought_level')];
+    const models = m ? rows(m) : (made.models?.availableModels ?? []).map((x) => ({ id: x.modelId, name: x.name, about: x.description ?? undefined }));
+    let model = m?.currentValue ?? made.models?.currentModelId;
+    let effort = e?.currentValue;
+    const set = async (option, value) => { try { await this.program.call('session/set_config_option', { sessionId: this.session, configId: option.id, value }); return true; } catch { return false; } };
+    if (this.model && this.model !== model && models.some((x) => x.id === this.model)) {
+      if (m ? await set(m, this.model) : await this.program.call('session/set_model', { sessionId: this.session, modelId: this.model }).then(() => true, () => false)) model = this.model;
+    }
+    if (this.effort && e && this.effort !== effort && rows(e).some((x) => x.id === this.effort) && await set(e, this.effort)) effort = this.effort;
+    this.emit('options', { models, efforts: rows(e), model, effort });
+    this.tellModel(models.find((x) => x.id === model)?.name ?? model);
   }
   /** Lets the tool open its own sign-in page. */
   signIn(method) { return this.program.call('authenticate', { methodId: method }); }
@@ -259,9 +324,11 @@ export class AcpDriver extends Driver {
     const reply = (optionId) => this.program.write({ jsonrpc: '2.0', id, result: { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } } });
     const kind = ACP_KINDS[toolCall.kind] ?? 'other';
     const places = (toolCall.locations ?? []).map((l) => path.resolve(this.cwd, l.path));
-    const inside = places.length > 0 && places.every((p) => p === this.cwd || p.startsWith(this.cwd + path.sep));
-    // AIteam's own functions are always fine, and so are files in the task's folder unless the person wants to see every step.
-    if (isOwn(toolCall) || (!this.careful && ['read', 'edit'].includes(kind) && inside && toolCall.kind !== 'delete')) { reply(pick('allow_once', 'allow_always')); return; }
+    const inside = (write) => places.length > 0 && places.every((p) => this.within(p, write));
+    const looks = kind === 'read' || kind === 'search', changes = kind === 'edit' && toolCall.kind !== 'delete';
+    // AIteam's own functions are always fine, and so is looking at files in the folders of the task.
+    if (isOwn(toolCall) || (looks && inside(false)) || (changes && this.mode === 'folder' && inside(true))) { reply(pick('allow_once', 'allow_always')); return; }
+    if (this.mode === 'read' && (['edit', 'run'].includes(kind) || toolCall.kind === 'delete')) { reply(pick('reject_once', 'reject_always')); return; }
     const key = `ask-${id}`;
     this.asks.set(key, (answer) => reply(answer === 'no' ? pick('reject_once', 'reject_always') : answer === 'always' ? pick('allow_always', 'allow_once') : pick('allow_once', 'allow_always')));
     this.emit('ask', { id: key, kind, always: Boolean(pick('allow_always')), title: short(toolCall.title, 200) || 'Do something that needs your permission', detail: toolCall.rawInput?.command && String(toolCall.rawInput.command) });

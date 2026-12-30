@@ -21,6 +21,17 @@ export function workOrder({ job, step, context, from, others }) {
   ].filter(Boolean).join('\n\n');
 }
 
+/** When a repeating request is due next. `at` is "HH:MM" on this Mac's clock, `day` 0 to 6 from Sunday. */
+export function nextTime({ every, at = '09:00', day = 1 }, from = Date.now()) {
+  const d = new Date(from);
+  if (every === 'hour') { d.setMinutes(0, 0, 0); d.setHours(d.getHours() + 1); return d.getTime(); }
+  const [h, m] = at.split(':').map(Number);
+  d.setHours(h, m, 0, 0);
+  const fits = (x) => x.getTime() > from && (every !== 'weekday' || ![0, 6].includes(x.getDay())) && (every !== 'week' || x.getDay() === day);
+  while (!fits(d)) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
 export function verdictOf(text) {
   const all = [...String(text).matchAll(/^\W*RESULT\W*\s*(pass|redo)\b/gim)];
   return all.at(-1)?.[1].toLowerCase();
@@ -37,6 +48,8 @@ export class Runner extends EventEmitter {
     this.woken = new Map(); // task → times agents were woken for a question
     this.answered = new Set();
     setup.on('job', (j) => { if (j?.state === 'done') this.look(); });
+    this.clock = setInterval(() => this.repeat(), 20_000);
+    this.clock.unref();
   }
 
   /** Follows every team this Mac is part of. Call it again when that changes. */
@@ -51,7 +64,7 @@ export class Runner extends EventEmitter {
     }
     this.look();
   }
-  stop() { for (const l of this.lines.values()) l.stop(); this.lines.clear(); }
+  stop() { clearInterval(this.clock); for (const l of this.lines.values()) l.stop(); this.lines.clear(); }
 
   share(tool) { return this.memory.load().agentAccess?.[tool] ?? 'ask'; }
   setShare(tool, mode) {
@@ -69,6 +82,29 @@ export class Runner extends EventEmitter {
     if (!this.tools) return;
     const tools = this.tools.filter((t) => t.needs !== 'install').map((t) => ({ id: t.id, name: t.name, product: t.product, ready: !t.needs, share: this.share(t.id) }));
     for (const { team } of this.lines.values()) call(team, 'human', 'tools', { tools }).catch(() => {}); // sent again with the next change
+  }
+
+  // ---- things that repeat ---------------------------------------------------
+
+  repeats(team) { return (this.memory.load().repeats ?? []).filter((r) => r.team === team); }
+  setRepeat({ id, team, task, tool, text, every, at, day, on = true }) {
+    if (!['hour', 'day', 'weekday', 'week'].includes(every) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(at ?? '09:00') || !String(text ?? '').trim()) throw new Error('Say what to do, and when.');
+    const row = { id: id ?? `r${Date.now()}`, team, task, tool, text: String(text).slice(0, 4000), every, at: at ?? '09:00', day: Number(day ?? 1), on: Boolean(on) };
+    row.next = nextTime(row);
+    this.memory.save({ repeats: [...(this.memory.load().repeats ?? []).filter((r) => r.id !== row.id), row] });
+    return row;
+  }
+  dropRepeat(id) { this.memory.save({ repeats: (this.memory.load().repeats ?? []).filter((r) => r.id !== id) }); }
+  /** Starts what is due. After a night with the Mac asleep, each one runs once, not once for every time it missed. */
+  repeat(now = Date.now()) {
+    for (const r of this.memory.load().repeats ?? []) {
+      const line = this.lines.get(r.team);
+      if (!r.on || r.next > now || !line?.state) continue;
+      const task = line.state.briefs.find((b) => b.id === r.task);
+      if (!task) continue; // the news about it have not arrived yet
+      this.memory.save({ repeats: this.memory.load().repeats.map((x) => (x.id === r.id ? { ...x, next: nextTime(x, now), last: now, on: task.status !== 'done' } : x)) });
+      if (task.status !== 'done') call(line.team, 'human', 'request', { brief: r.task, worker: `${line.state.me}/${r.tool}`, text: r.text }).catch((err) => console.error('A repeating request could not start:', err.message));
+    }
   }
 
   // ---- requests ------------------------------------------------------------

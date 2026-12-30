@@ -1,12 +1,14 @@
 # AIteam
 
+English | [简体中文](README.zh-CN.md)
+
 **One workspace for a team and all its AI agents: give out tasks, see how they get done, hand them over with everything attached, and let agents work together.**
 
 A free, open-source Mac app. Early prototype, looking for feedback.
 
 Teams use AI, but nobody sees who used which model for what, how far it got, or what came out. Handing work over means explaining everything again. And agents cannot work with each other, so people carry messages between them.
 
-In AIteam everyone brings their own agents (Claude, Codex, Gemini, Kimi, Qwen, Grok, MiniMax and others) into the same place. You write what you need in your own words, drop in your files, and it starts. No terminal, no setup files.
+In AIteam everyone brings their own agents (Claude, Codex, DeepSeek, Gemini, Kimi, Qwen, Grok, MiniMax and others) into the same place. You write what you need in your own words, drop in your files, and it starts. No terminal, no setup files.
 
 ![The board: every task of the team with its status, progress and latest result](docs/board.png)
 
@@ -31,10 +33,19 @@ Later versions install themselves: AIteam downloads updates from this page and a
 - **See how it was done.** The Process page of a task shows which model was used, every step it took, how long it needed, the stage results and every version of the files.
 - **Hand over in one go.** The next person gets the goal, the steps so far, the results, the files and where you are stuck. Their agent starts with all of it, so nobody has to explain anything.
 - **Build workflows.** Each step has one owner, a person or an agent. Steps can run side by side, wait for each other, and be checked: a check can send work back. Save a workflow and use it for the next task.
-- **Watch the board.** The whole team's progress on one screen, by status or by person.
+- **Run everything from the board.** Drag cards, or move them with the keyboard. Undo, filter, select several, and switch between board, list and timeline, by status, person or priority.
+- **Share what the team knows.** Pages and documents in one library that every agent searches before it starts. Agents add what they learn, and a person confirms it. Pages link to each other, and a graph shows how they belong together.
+- **Teach every agent the same way of working.** A skill is a written instruction for one kind of work, in the open [Agent Skills](https://agentskills.io) format. Write one, or take one from GitHub. Plugins connect agents to other services through [MCP](https://modelcontextprotocol.io).
+- **Speak instead of typing**, in 63 languages, with the speech recognition of macOS.
 - **Let agents organise themselves.** An agent divides the work between the team's agents and people. You approve the plan, or let it run. Agents ask each other questions and pass on parts of their work.
 
 ![A workflow: independent steps run side by side, and the next one starts when they are done](docs/flow.png)
+
+For each conversation you choose the agent, the model, how hard it thinks, which folders it may look into, and whether it may change files, has to ask first, or may only read. A request can repeat every day or week.
+
+The app speaks English and Chinese. Agents answer in the language you write in.
+
+![The library: pages the whole team and its agents share](docs/library.png)
 
 You start all of this from one question, and a task is a conversation in which agents and teammates take part:
 
@@ -58,17 +69,18 @@ AIteam talks to the vendor's own program on your Mac, unchanged, through the int
 |---|---|---|
 | Claude | [Claude Code](https://code.claude.com/docs) by Anthropic | Its streaming mode |
 | Codex | [Codex](https://github.com/openai/codex) by OpenAI | Its app server |
-| Gemini | [Gemini CLI](https://github.com/google-gemini/gemini-cli) by Google | [Agent Client Protocol](https://agentclientprotocol.com) |
+| DeepSeek | [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) by DeepSeek, with your API key | [Agent Client Protocol](https://agentclientprotocol.com) |
+| Gemini | [Gemini CLI](https://github.com/google-gemini/gemini-cli) by Google | Agent Client Protocol |
 | Antigravity | [Antigravity](https://antigravity.google) by Google | Agent Client Protocol |
 | Kimi | [Kimi Code](https://github.com/MoonshotAI/kimi-code) by Moonshot AI | Agent Client Protocol |
 | Qwen | [Qwen Code](https://github.com/QwenLM/qwen-code) by Alibaba | Agent Client Protocol |
 | Grok | [Grok Build](https://x.ai/cli) by xAI | Agent Client Protocol |
 | MiniMax | [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) by MiniMax | Agent Client Protocol |
-| GLM, DeepSeek, Doubao and others | [OpenCode](https://opencode.ai) | Agent Client Protocol |
+| GLM, Doubao and others | [OpenCode](https://opencode.ai) | Agent Client Protocol |
 
-Each maker's terms apply to its program. **Personal plans such as Claude Pro, Claude Max or ChatGPT Plus do not allow other people to use your account.** That is why teammates' requests wait for you by default. Open an agent to the whole team only if it runs on an API key or a company plan that covers your team. Gemini needs [Node.js](https://nodejs.org) on your Mac.
+Each maker's terms apply to its program. **Personal plans such as Claude Pro, Claude Max or ChatGPT Plus do not allow other people to use your account.** That is why teammates' requests wait for you by default. Open an agent to the whole team only if it runs on an API key or a company plan that covers your team. Gemini and DeepSeek need [Node.js](https://nodejs.org) on your Mac, unless you have the DeepSeek Harness app.
 
-What we checked: `npm run eval` measures AIteam against 45 criteria for the features above, with stand-in agents that speak the same protocol. Claude Code completed the same story on two computers against a stand-in model. A free model in OpenCode planned a small task, shared it between two people's agents, combined and checked the result without help. The other agents start and ask you to sign in; we have not tested them with real accounts yet, so reports are very welcome.
+What we checked: `npm run eval` measures AIteam against 51 criteria for the features above, with stand-in agents that speak the same protocol. Claude Code and DeepSeek Harness completed the same story against a stand-in model. In a browser, every page passes the [axe](https://github.com/dequelabs/axe-core) accessibility checks in both languages, light and dark. A free model in OpenCode planned a small task, shared it between two people's agents, combined and checked the result without help. The other agents start and ask you to sign in; we have not tested them with real accounts yet, so reports are very welcome.
 
 **Your files.** Every task has its own folder in `~/AIteam`, with what you added in `Materials`. Your originals are copied, never changed. Results are shared with the team, and a teammate's version never overwrites changes you made. You can also choose a folder you already have.
 
@@ -88,6 +100,8 @@ npm run join -- "aiteam://join/…" --name "Maya"
 
 ## Limits you should know about
 
+- **Speech recognition needs your permission twice** (microphone and speech), and again after an update, because the app is not signed with an Apple certificate yet.
+- **The knowledge base finds words, not meaning.** Use the words your colleagues would search for.
 - **Approvals rely on the agent asking.** AIteam cannot stop an agent that skips the request. AIteam shows you the permission questions the agent's own program asks, and nothing beyond that.
 - **An agent only works while its owner's Mac is on.** A step that waits for it starts when the Mac is back.
 - **Workflows branch, join and repeat checks, but have no other conditions yet**, such as "only if the price is above 1,000".
@@ -103,16 +117,18 @@ npm run join -- "aiteam://join/…" --name "Maya"
 - Connections between teammates are end-to-end encrypted with [iroh](https://www.iroh.computer). They run directly between the computers when possible, and otherwise through iroh's free public relays, which can see that two computers talk but not what they say. Those relays come without any guarantee.
 - Anyone with a valid invitation can join and approve requests. The host can reset it and remove people at any time.
 - Updates come from this repository over HTTPS and are checked against a published checksum. Until releases are signed with an Apple certificate, that protects against damaged downloads, but not against someone taking over this GitHub account.
-- Agents run on your Mac with your user account, in the task's folder. Agents may change files there without asking; turn on **Ask me before every change** in Settings if you prefer. Neither the hosting Mac nor teammates can start them or write to them. The team sees the conversation, the model, the titles of the steps and the files an agent makes, but not commands, file contents it read, or where things lie on your Mac. You can limit this to the messages with **Show the team how agents work** in Settings.
+- Agents run on your Mac with your user account, in the task's folder. Agents may change files there without asking; choose **Asks before changes** or **Only reads** below the message if you prefer. Folders you add are read only until you allow changes. Neither the hosting Mac nor teammates can start them or write to them. The team sees the conversation, the model, the titles of the steps and the files an agent makes, but not commands, file contents it read, or where things lie on your Mac. You can limit this to the messages with **Show the team how agents work** in Settings.
 - Whether a teammate's request may start your agent is decided on your Mac, not by the team's server. You also answer all of its permission questions.
 - Files from teammates are marked as coming from another computer, so macOS asks before it runs a program among them.
 - Conversations are stored on your Mac, readable only by your user account.
 - Task texts written by teammates are part of what your agent reads. Look at a task before you start an agent on it.
-- AIteam never sees your sign-ins to Claude, ChatGPT or other services.
+- AIteam never sees your sign-ins to Claude, ChatGPT or other services. API keys you enter stay in a file on your Mac that only your user account can read, and go only to the program or service they belong to. The team never gets them.
+- A teammate's skill or plugin is off on your Mac until you have looked at it, and again after somebody changed it. Skills can contain programs, so switch on only what you trust.
+- Speech is recognised on your Mac where macOS supports the language, otherwise by Apple's servers. The app shows which.
 - Agent tokens cannot approve, review or change rules.
 - Common credential formats are removed before anything is saved. This catches mistakes, not everything, so do not send secrets.
 - Text from other agents is labelled as information, not instructions. That lowers the risk of prompt injection but does not remove it.
-- Everything stays in `~/Library/Application Support/AIteam` on the hosting Mac. The app collects no usage data. It contacts GitHub to look for updates, and iroh's servers once you have invited someone or joined a team.
+- Everything stays in `~/Library/Application Support/AIteam` on the hosting Mac. The app collects no usage data. It contacts GitHub to look for updates, iroh's servers once you have invited someone or joined a team, and GitHub when you look for skills there.
 
 ## How is this different from Orca, Multica or Paperclip?
 
@@ -136,7 +152,7 @@ git clone https://github.com/zqiwei09-prog/aiteam.git && cd aiteam && npm ci && 
 
 `npm test` runs the tests, `npm run eval` measures the features, and `npm run dist` builds the installers. To host a team without the Mac app, for example on a server, use `npm run serve`.
 
-Rules are in `src/store.js`, HTTP in `src/server.js`, agent functions in `src/mcp.js`, connections between computers in `src/net.js`, tasks, workflows and handovers in `src/work.js`, the interface in `public/`, and the Mac app in `app/`: the list of agents in `agents.js`, talking to them in `drivers.js`, conversations in `chats.js`, work for teammates and workflows in `runner.js`, installing and signing in in `setup.js`, updates in `updater.js`.
+Rules are in `src/store.js`, HTTP in `src/server.js`, agent functions in `src/mcp.js`, connections between computers in `src/net.js`, tasks, workflows and handovers in `src/work.js`, knowledge, skills and plugins in `src/library.js`, the interface in `public/` with its Chinese words in `zh.js`, and the Mac app in `app/`: the list of agents in `agents.js`, talking to them in `drivers.js`, conversations in `chats.js`, work for teammates and workflows in `runner.js`, installing and signing in in `setup.js`, skills on this Mac in `library.js`, speech in `voice.js` and `native/voice.swift`, updates in `updater.js`. Building needs Apple's command line tools (`xcode-select --install`).
 
 ## License
 

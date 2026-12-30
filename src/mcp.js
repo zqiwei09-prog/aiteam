@@ -48,6 +48,11 @@ export const TOOLS = [
   tool('delegate', 'Ask another agent to do a small piece of work now. Returns an id for wait. It sees the brief and all files, but not your chat.', {
     brief, to: str('Name of an agent from the team tool.'), work: str('What it should do and what to hand back.'),
   }, ['to', 'work']),
+  tool('knowledge_search', 'Search what the team already knows: facts, results of earlier tasks, documents. Do this before researching something the team may know.', { query: str('Words to look for, in any language.') }, ['query'], true),
+  tool('knowledge_read', 'Read a page of the knowledge base, with the pages it links to.', { page: str('Page id such as "e1", or its title.') }, ['page'], true),
+  tool('knowledge_save', 'Keep a fact, result or explanation that will be useful beyond this task. One topic for each page. Saving under the same title updates your page.', {
+    brief, title: str('What the page is about, max 160 characters.'), text: str('Markdown. Write [[Title of another page]] to link related pages, and say where facts come from.'), tags: { type: 'array', items: { type: 'string' }, description: 'Up to 12 short topics.' }, source: str('Where it comes from, such as a web address or a file.'),
+  }, ['title', 'text']),
   tool('stage', 'Show a finished part to the team before the whole work is done.', { brief, title: str('What is finished, max 200 characters.'), result: str('What it contains, where it is, and what comes next.') }, ['title', 'result']),
   tool('decide', 'Record a choice that affects others. Detects when another agent already chose differently on the same topic.', {
     brief, topic: str('Short stable name, e.g. "trial-length". Reuse an existing topic if there is one.'), choice: str('What was chosen.'),
@@ -85,7 +90,7 @@ export async function handleRpc(msg, call, tools = TOOLS) {
   switch (method) {
     case 'initialize': return reply({ result: {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'aiteam', version: '0.5.0' }, ...(tools === TOOLS && { instructions: INSTRUCTIONS }) } });
+      capabilities: { tools: {} }, serverInfo: { name: 'aiteam', version: '0.6.0' }, ...(tools === TOOLS && { instructions: INSTRUCTIONS }) } });
     case 'ping': return reply({ result: {} });
     case 'tools/list': return reply({ result: { tools } });
     case 'tools/call': {

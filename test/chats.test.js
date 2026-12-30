@@ -14,7 +14,7 @@ test('every agent can be found, installed, signed in to and talked with', () => 
   assert.equal(new Set(AGENTS.map((a) => a.id)).size, AGENTS.length);
   for (const a of AGENTS) {
     assert.ok(a.bin && a.install && a.name && a.maker && a.talk, a.id);
-    assert.ok(a.login || a.method, `${a.id} has a way to sign in`);
+    assert.ok(a.login || a.method || a.key, `${a.id} has a way to sign in`);
   }
   const text = introduction({ me: 'Lin’s Claude', owner: 'Lin', team: 'Harbor', brief: 'b1', others: ['Lin’s Codex'], role: 'Check the numbers' });
   assert.match(text, /in the language they use/);

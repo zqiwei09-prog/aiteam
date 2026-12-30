@@ -15,9 +15,10 @@ module.exports = {
   copyright: 'Apache 2.0',
   files: ['app', 'bin', 'src', 'public', '!node_modules/@number0/iroh/{src,test,Cargo.toml,build.rs}',
     '!node_modules/node-pty/{src,deps,scripts,third_party,binding.gyp}', '!node_modules/node-pty/prebuilds/win32-*', '!node_modules/node-pty/build'],
-  electronLanguages: ['en'],
+  electronLanguages: ['en', 'zh_CN'],
   artifactName: 'AIteam-${version}-${arch}.${ext}',
   protocols: [{ name: 'AIteam invitation', schemes: ['aiteam'] }],
+  extraResources: [{ from: 'build/native/aiteam-voice', to: 'aiteam-voice' }, { from: 'build/InfoPlist.zh.strings', to: 'zh_CN.lproj/InfoPlist.strings' }],
   asarUnpack: ['node_modules/@number0/**', 'node_modules/node-pty/**'],
   forceCodeSigning: signed,
   mac: {
@@ -25,7 +26,7 @@ module.exports = {
     icon: 'build/icon.png',
     // People download the dmg. Installed copies update themselves from the zip.
     target: ['dmg', 'zip'].map((target) => ({ target, arch: ['arm64', 'x64'] })),
-    extendInfo: { NSLocalNetworkUsageDescription: 'AIteam connects teammates and their agents on your network.' },
+    extendInfo: { NSLocalNetworkUsageDescription: 'AIteam connects teammates and their agents on your network.', NSMicrophoneUsageDescription: 'AIteam writes down what you say while the microphone button is on.', NSSpeechRecognitionUsageDescription: 'AIteam turns what you say into text for your message.' },
     ...(signed
       ? { hardenedRuntime: true, notarize: true, entitlements: 'build/entitlements.plist', entitlementsInherit: 'build/entitlements.plist' }
       : { identity: '-', hardenedRuntime: false, notarize: false }),

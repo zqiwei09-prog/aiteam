@@ -281,7 +281,7 @@ export const Work = (Base) => class extends Base {
     const words = text(note, 'note', { max: 500, required: verdict === 'declined' });
     this.commit('handover.answered', member, { id, brief: h.brief, verdict, note: words });
     if (verdict === 'accepted' && this.briefs.get(h.brief).flow) this.commit('brief.phase', member, { id: h.brief, starter: member });
-    if (verdict === 'declined') this.comment(member, { brief: h.brief, text: `@${this.nameOf(h.from)} I cannot take this on: ${words}` });
+    if (verdict === 'declined') this.comment(member, { brief: h.brief, text: `@${this.nameOf(h.from)} ${words}` });
   }
 
   /** A stage result: something worth showing before the whole task is finished. */
@@ -358,6 +358,8 @@ export const Work = (Base) => class extends Base {
     const last = here(this.handovers).findLast((h) => h.note);
     if (last) stuck.unshift(`${this.nameOf(last.from)} wrote when handing over: ${last.note}`);
     part('Where it stands', stuck);
+    const known = this.pages.size ? this.search(`${b.title} ${b.goal} ${this.items.get(item)?.text ?? ''}`, 5) : [];
+    part('In the team’s knowledge base (use knowledge_read for the whole page)', known.map((p) => `${p.title} (${p.id})${p.checked ? '' : ', not confirmed by a person'}: ${cut(p.excerpt, 160)}`));
     part('Decided', here(this.decisions).filter((d) => d.status !== 'replaced').map((d) => `${d.topic.replaceAll('-', ' ')}: ${d.choice} (${cut(d.why, 200)})`));
     const names = (i) => (i.after ?? []).map((id) => this.items.get(id)?.text).filter(Boolean);
     part('Steps', this.steps(b.id).map((i) => `[${{ done: 'done', doing: 'in progress', blocked: 'stuck', todo: 'not started' }[i.status]}] ${i.text}${i.owner ? `, ${this.nameOf(i.owner)}` : ''}${names(i).length && i.status !== 'done' ? `, after: ${names(i).join('; ')}` : ''}${i.status === 'done' && i.result ? `\n  Result: ${cut(i.result, 700)}` : ''}${i.problem ? `\n  Stuck: ${i.problem}` : ''}`));

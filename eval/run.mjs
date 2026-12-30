@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AGENTS } from '../app/agents.js';
 import { Chats } from '../app/chats.js';
+import { LocalLibrary } from '../app/library.js';
 import { Runner } from '../app/runner.js';
 import { call } from '../app/team.js';
 import { createServer } from '../src/server.js';
@@ -33,10 +34,12 @@ function computer(name, tools) {
   let memory = { chats: [], agentAccess: { ...tools } };
   const file = { load: () => memory, save: (x) => { memory = { ...memory, ...structuredClone(x) }; } };
   const setup = Object.assign(new EventEmitter(), { bin: async () => process.execPath, env: async () => ({ ...process.env }), jobs: new Map(), list: async () => Object.keys(tools).map((t) => { const a = AGENTS.find((x) => x.id === t); return { id: a.id, name: a.name, product: a.product, needs: null }; }) });
-  const chats = new Chats({ dir: path.join(root, name, 'chats'), home: path.join(root, name, 'AIteam'), setup, version: 'eval', team: () => team, teams: () => [team], memory: file });
+  const secrets = {};
+  const library = new LocalLibrary({ dir: path.join(root, name, 'library'), state: () => store.snapshot(id), memory: file, keys: { get: (k) => secrets[k], set: (k, v) => { secrets[k] = v; } } });
+  const chats = new Chats({ dir: path.join(root, name, 'chats'), library, home: path.join(root, name, 'AIteam'), setup, version: 'eval', team: () => team, teams: () => [team], memory: file });
   const runner = new Runner({ teams: () => [team], chats, setup, memory: file });
   runner.refresh();
-  return { id, name, token, team, chats, runner, do: (action, body) => call(team, 'human', action, body), folder: (task) => chats.folder(task, null, 'own'),
+  return { id, name, token, team, chats, runner, library, do: (action, body) => call(team, 'human', action, body), folder: (task) => chats.folder(task, null, 'own'),
     async start(task, tool, text) { const title = store.briefs.get(task).title; const [chat] = await chats.join({ task, title, owner: name, members: [{ tool }] }); chats.say({ task, to: [chat], text, owner: name, title }); return chat; } };
 }
 const lin = computer('Lin', { kimi: 'ask' }), maya = computer('Maya', { gemini: 'ask', grok: 'me' }), jun = computer('Jun', { kimi: 'team' });
@@ -196,6 +199,30 @@ try {
   check(G, 'Agents that keep starting each other are stopped, and a person decides', /A person has to allow more/.test(limit));
   const gate = store.gate(a0, { brief: own, kind: 'send', action: 'Send the offer', because: 'Ready', reversible: false });
   check(G, 'Risky actions still wait for a person', gate.status === 'open' && await call(lin.team, 'human', 'gate', { id: gate.id, verdict: 'approved' }, store.addAgent(lin.id, { name: 'Sly', client: 'x' }).token).then(() => 'an agent approved it', () => true));
+
+  // ---- 8. what the team knows and can do -------------------------------------
+  const K = '8 Shared knowledge, skills and basic abilities';
+  const bot = store.addAgent(lin.id, { name: 'Reader', client: 'x' });
+  await maya.do('page-save', { title: '数据产品资料', text: '3 万条脱敏样本，覆盖 12 个科室。价格见 [[价格表]]。', tags: ['产品'] });
+  await maya.do('page-save', { title: '价格表', text: '试用 14 天免费。', tags: ['产品'] });
+  const hits = await call({ ...lin.team, token: bot.token }, 'agent', 'knowledge_search', { query: '样本覆盖哪些科室' });
+  check(K, 'An agent finds what a teammate wrote, also in Chinese', hits.pages[0]?.title === '数据产品资料' || hits);
+  await call({ ...lin.team, token: bot.token }, 'agent', 'knowledge_save', { title: '客户常问', text: '数据从哪里来？见 [[数据产品资料]]。' });
+  const written = state().pages.find((p) => p.title === '客户常问');
+  check(K, 'What an agent learns is linked, and marked until a person confirms it', written?.checked === false && written.links.length === 1);
+  const { id: skill } = await maya.library.addWritten(maya.team, { title: 'Check a text', description: 'Use before a text goes out.', body: 'Compare every number.' });
+  check(K, 'A teammate’s skill is not used here before its owner looked at it', (await lin.library.forAgent(lin.team)).skills.length === 0 && lin.library.view('own').skills[skill] === 'new');
+  lin.library.setSkill('own', skill, true);
+  const [ready] = (await lin.library.forAgent(lin.team)).skills;
+  check(K, 'After that every agent here gets it as a file', fs.readFileSync(ready.path, 'utf8').includes('Compare every number.'));
+  const { id: plugin } = await lin.do('plugin-save', { title: 'Weather', url: 'https://example.com/mcp', headers: { Authorization: 'Bearer {{KEY}}' }, needs: [{ name: 'KEY', label: 'Key' }] });
+  lin.library.setPlugin('own', plugin, { on: true, values: { KEY: 'my-own-key-123' } });
+  check(K, 'A plugin gets each person’s own key, and the team never sees it', (await lin.library.forAgent(lin.team)).plugins[0].headers.Authorization === 'Bearer my-own-key-123' && !JSON.stringify(state()).includes('my-own-key-123'));
+  const daily = await task(lin, { title: 'Daily look' });
+  const repeat = lin.runner.setRepeat({ team: 'own', task: daily, tool: 'kimi', text: 'Count to 42', every: 'day', at: '09:00' });
+  const clock = setInterval(() => lin.runner.repeat(repeat.next + 1000), 300); // the clock, a little faster
+  await until(() => [...store.jobs.values()].some((j) => j.brief === daily && j.status === 'done'), 'the repeating request').finally(() => clearInterval(clock));
+  check(K, 'A repeating request starts by itself and brings an answer', [...store.jobs.values()].filter((j) => j.brief === daily).map((j) => j.reply).join() === 'Forty-two.');
 } catch (err) { results.push({ area: 'The evaluation stopped', what: err.message, ok: false }); }
 
 // ---- the result ----------------------------------------------------------------

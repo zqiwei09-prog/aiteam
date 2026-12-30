@@ -15,24 +15,28 @@ import { RELEASES, Updater } from './updater.js';
 import { AGENTS } from './agents.js';
 import { Chats } from './chats.js';
 import { Runner } from './runner.js';
-import { call, download } from './team.js';
+import { call, download, uploadLoose } from './team.js';
+import { LocalLibrary } from './library.js';
+import { textOf } from './extract.js';
+import { Voice } from './voice.js';
 import { Setup } from './setup.js';
+import { setLanguage, t as tr, tError } from '../public/i18n.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const HELP_URL = 'https://github.com/zqiwei09-prog/aiteam';
 const FIRST_PORT = 4317;
 const UPDATE_EVERY = 4 * 60 * 60_000;
 
-app.commandLine.appendSwitch('lang', 'en-US'); // the interface is English, so dates and system controls are too
 if (process.env.AITEAM_DATA) app.setPath('userData', path.resolve(process.env.AITEAM_DATA)); // used by tests
 const dataDir = app.getPath('userData');
 const settingsFile = path.join(dataDir, 'settings.json');
 const keyFile = path.join(dataDir, 'owner-token');
 const networkKeyFile = path.join(dataDir, 'network-key');
+const secretsFile = path.join(dataDir, 'secrets.json');
 
 // `teams` are the ones hosted elsewhere. `active` is "own", the key of one of them, or null before the first choice.
-let settings = { port: null, share: false, remote: false, teams: [], active: null, autoUpdate: true, keepAwake: false, folders: {}, chats: [], identities: {}, groups: [], careful: false, agentAccess: {}, synced: {}, keepPrivate: false };
-let store, server, net, win, tray, demoWin, updater, setup, chats, runner, blocker = null;
+let settings = { port: null, share: false, remote: false, teams: [], active: null, autoUpdate: true, keepAwake: false, folders: {}, chats: [], identities: {}, groups: [], mode: 'folder', agentAccess: {}, synced: {}, keepPrivate: false, language: null };
+let store, server, net, win, tray, demoWin, updater, setup, chats, runner, library, voice, blocker = null;
 let waiting = 0, quitting = false, pageReady = false, pendingInvite = null;
 const gateways = new Map();
 const info = { app: true, demo: false, version: app.getVersion() };
@@ -43,6 +47,15 @@ function save(changes) {
   fs.writeFileSync(`${settingsFile}.new`, JSON.stringify(settings, null, 2), { mode: 0o600 });
   fs.renameSync(`${settingsFile}.new`, settingsFile);
 }
+
+/** API keys people typed in. They stay on this Mac, in a file only this account can read, and never go to the team. */
+const keys = {
+  all() { try { return JSON.parse(fs.readFileSync(secretsFile, 'utf8')); } catch { return {}; } },
+  get(id) { return this.all()[id]; },
+  set(id, value) { const next = { ...this.all(), [id]: value || undefined }; fs.writeFileSync(`${secretsFile}.new`, JSON.stringify(next), { mode: 0o600 }); fs.renameSync(`${secretsFile}.new`, secretsFile); },
+};
+/** "zh" or "en": what the person chose, or what the Mac speaks. */
+const language = () => settings.language ?? (/^zh/i.test(app.getPreferredSystemLanguages()[0] ?? '') ? 'zh' : 'en');
 
 function fullName() {
   try { return execFileSync('/usr/bin/id', ['-F'], { encoding: 'utf8' }).trim().slice(0, 40) || os.userInfo().username; } catch { return os.userInfo().username; }
@@ -202,10 +215,11 @@ const ACTIONS = {
   retrySetup: (id) => chats.signedIn(id),
 
   chats: () => chats.list(),
-  async startWork({ task, title, owner, members, text, files, relay, shown }) {
+  async startWork({ task, title, owner, members, text, files, relay, shown, mode, places }) {
+    if (places) chats.setSources(String(task), resolvePlaces(places));
     const added = await take(task, title, files);
     text = await withContext(String(task), String(title), String(text));
-    const to = await chats.join({ task: String(task), title: String(title), owner: String(owner), members: members.map((m) => ({ tool: String(m.tool), role: m.role ? String(m.role).slice(0, 500) : undefined })), careful: settings.careful });
+    const to = await chats.join({ task: String(task), title: String(title), owner: String(owner), members: members.map((m) => ({ tool: String(m.tool), role: m.role ? String(m.role).slice(0, 500) : undefined, model: m.model && String(m.model), effort: m.effort && String(m.effort) })), ...(mode && { mode }) });
     chats.say({ task: String(task), to, text: String(text), shown: shown && String(shown), files: added, relay: Boolean(relay), owner: String(owner), title: String(title) });
     return to;
   },
@@ -233,14 +247,80 @@ const ACTIONS = {
   stopChat: (id) => chats.stop(id),
   retryChat: (id) => chats.retry(id),
   leaveChat: (id) => chats.leave(id),
-  careful({ chat, on }) { if (chat) chats.setCareful(chat, Boolean(on)); else save({ careful: Boolean(on) }); return settings.careful; },
+  // How an agent works: its model, how hard it thinks, and what it may do without asking.
+  options: (tool) => chats.options(String(tool)),
+  adjust: ({ chat, ...change }) => chats.adjust(String(chat), change),
+  defaults(change = {}) {
+    if (['ask', 'folder', 'read'].includes(change.mode)) save({ mode: change.mode });
+    if (change.tool) save({ choices: { ...settings.choices, [change.tool]: { model: change.model || undefined, effort: change.effort || undefined } } });
+    return { mode: settings.mode ?? 'folder', choices: settings.choices ?? {} };
+  },
+  setKey: ({ id, value }) => setup.setKey(String(id), value),
+
+  // Folders whose contents agents may use where they are.
+  async pickPlace() {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: tr('Add a folder agents may look into'), buttonLabel: tr('Add'), properties: ['openDirectory', 'multiSelections'] });
+    return canceled ? [] : filePaths.map(offerPlace);
+  },
+  places: (task) => chats.sources(String(task)).map((p) => ({ ...offerPlace(p.path), write: p.write })),
+  setPlaces: ({ task, places }) => { chats.setSources(String(task), resolvePlaces(places)); },
+
+  // The library on this Mac.
+  library: () => library.view(chats.team().key),
+  async findSkills({ from, value }) {
+    if (from === 'github') return library.fromGitHub(String(value));
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: tr('Choose a skill'), message: tr('A folder with a SKILL.md file, or the file itself'), buttonLabel: tr('Look'), properties: ['openFile', 'openDirectory'] });
+    return canceled ? [] : library.fromDisk(filePaths[0]);
+  },
+  addSkill: (id) => library.addFound(chats.team(), String(id)),
+  writeSkill: ({ id, title, name, description, body }) => library.addWritten(chats.team(), { id, title: String(title), name: name || undefined, description: String(description), body: String(body) }),
+  async readSkill(id) {
+    const s = library.state(chats.team().key)?.skills.find((x) => x.id === id);
+    return s ? (await library.readFile(chats.team(), s.files.find((f) => f.path === 'SKILL.md').hash)).toString('utf8').slice(0, 60_000) : '';
+  },
+  setSkill: ({ id, on }) => library.setSkill(chats.team().key, String(id), Boolean(on)),
+  setPlugin: ({ id, on, values }) => library.setPlugin(chats.team().key, String(id), { on: Boolean(on), values }),
+  /** Puts documents into the knowledge base: the file itself, and its text for searching. */
+  async addDocuments(ids) {
+    const team = chats.team();
+    const paths = ids ? ids.map((i) => offered.get(i)).filter(Boolean) : await dialog.showOpenDialog(win, { title: tr('Add documents'), buttonLabel: tr('Add'), properties: ['openFile', 'multiSelections'] }).then((x) => (x.canceled ? [] : x.filePaths));
+    const added = [];
+    for (const at of paths.slice(0, 50)) {
+      if (!fs.statSync(at).isFile()) continue;
+      const bytes = fs.readFileSync(at);
+      if (bytes.length > 50_000_000) throw new Error('Documents can have at most 50 MB.');
+      const { hash } = await uploadLoose(team, bytes, path.basename(at));
+      const name = path.basename(at);
+      added.push(await call(team, 'human', 'page-save', { title: await freeTitle(path.parse(name).name), text: await textOf(at), file: { hash, name, size: bytes.length } }));
+    }
+    return added;
+  },
+  async lookAt({ hash, name }) {
+    const at = path.join(dataDir, 'shared', String(hash).replace(/[^0-9a-f]/g, ''), path.basename(String(name)));
+    if (!fs.existsSync(at)) await download(chats.team(), String(hash), at);
+    win.previewFile(at);
+  },
+
+  // Requests that repeat.
+  repeats: () => runner.repeats(chats.team().key),
+  setRepeat: (x) => runner.setRepeat({ ...x, team: chats.team().key }),
+  dropRepeat: (id) => runner.dropRepeat(String(id)),
+
+  // Speaking instead of typing.
+  voiceLanguages: async () => (voice.available ? voice.languages() : []),
+  startVoice: (language) => voice.start(String(language)),
+  stopVoice: () => voice.stop(),
+  /** macOS's own dictation types into whatever has the focus. It is the way out when AIteam may not listen itself. */
+  systemDictation: () => { Menu.sendActionToFirstResponder('startDictation:'); },
+  openPrivacy: (what) => shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${what === 'speech' ? 'Privacy_SpeechRecognition' : 'Privacy_Microphone'}`),
+  language(next) { if (next !== undefined) { save({ language: ['zh', 'en'].includes(next) ? next : null }); setLanguage(language()); local.language = language(); buildMenus(); } return { chosen: settings.language, now: language() }; },
   groups(list) {
     if (Array.isArray(list)) save({ groups: list.slice(0, 20).map((g) => ({ id: String(g.id), name: String(g.name).slice(0, 40), relay: Boolean(g.relay), members: g.members.filter((m) => AGENTS.some((a) => a.id === m.tool)).slice(0, 6).map((m) => ({ tool: m.tool, role: String(m.role ?? '').slice(0, 500) })) })) });
     return settings.groups;
   },
 
   async pickFiles() {
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Add material', buttonLabel: 'Add', properties: ['openFile', 'openDirectory', 'multiSelections'] });
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: tr('Add material'), buttonLabel: tr('Add'), properties: ['openFile', 'openDirectory', 'multiSelections'] });
     return canceled ? [] : filePaths.map(offer);
   },
   offerFiles: (paths) => paths.map(String).filter((p) => path.isAbsolute(p) && fs.existsSync(p)).map(offer),
@@ -251,7 +331,7 @@ const ACTIONS = {
     return offer(at);
   },
   async pickFolder(task) {
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Work in a folder you already have', buttonLabel: 'Use This Folder', properties: ['openDirectory', 'createDirectory'] });
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: tr('Work in a folder you already have'), buttonLabel: tr('Use this folder'), properties: ['openDirectory', 'createDirectory'] });
     if (canceled) return null;
     if (task) chats.useFolder(String(task), filePaths[0]); else pickedFolder = filePaths[0];
     return path.basename(filePaths[0]);
@@ -266,6 +346,10 @@ const ACTIONS = {
 };
 const offered = new Map(); // files the person picked or dropped, by a name the page can use
 let pickedFolder = null;
+const placeIds = new Map(); // folders, which the page also knows only by a name of ours
+function offerPlace(at) { const id = [...placeIds].find(([, p]) => p === at)?.[0] ?? randomUUID(); placeIds.set(id, at); return { id, name: path.basename(at), path: at.replace(os.homedir(), '~') }; }
+const resolvePlaces = (list) => list.map((p) => ({ path: placeIds.get(p.id), write: Boolean(p.write) })).filter((p) => p.path);
+async function freeTitle(title) { const taken = new Set((library.state(chats.team().key)?.pages ?? []).map((p) => p.title.toLowerCase())); for (let n = 1; ; n += 1) { const t = n === 1 ? title : `${title} ${n}`; if (!taken.has(t.toLowerCase())) return t.slice(0, 160); } }
 function offer(at) {
   const id = randomUUID();
   offered.set(id, at);
@@ -354,18 +438,18 @@ async function openDemo() {
   const demoStore = new Store();
   const demoServer = createServer(demoStore, { info: { app: true, demo: true, url: 'http://localhost', mcp: [] } });
   const url = `http://127.0.0.1:${await new Promise((resolve) => { demoServer.listen(0, '127.0.0.1', () => resolve(demoServer.address().port)); })}`;
-  const { token, done } = runDemo(demoStore, url);
+  const { token, done } = runDemo(demoStore, url, { language: language() });
   done.catch(() => {}); // closing the window ends the story early
-  demoWin = newWindow({ title: 'AIteam demo' }, { partition: 'demo' });
-  demoWin.loadURL(`${url}/#token=${token}`);
+  demoWin = newWindow({ title: tr('AIteam demo') }, { partition: 'demo' });
+  demoWin.loadURL(`${url}/#token=${token}&lang=${language()}`);
   demoWin.on('closed', () => { demoWin = null; demoServer.close(); demoServer.closeAllConnections(); });
 }
 
 async function toggleShare() {
   if (!settings.share) {
     const { response } = await dialog.showMessageBox({
-      type: 'warning', buttons: ['Allow', 'Cancel'], defaultId: 1, cancelId: 1, message: 'Allow unencrypted access from this network?',
-      detail: 'You do not need this to invite teammates: invitations are encrypted and work from anywhere. Use it only for an agent on a machine that cannot run AIteam, and only on a network you trust.',
+      type: 'warning', buttons: [tr('Allow'), tr('Cancel')], defaultId: 1, cancelId: 1, message: tr('Allow unencrypted access from this network?'),
+      detail: tr('You do not need this to invite teammates: invitations are encrypted and work from anywhere. Use it only for an agent on a machine that cannot run AIteam, and only on a network you trust.'),
     });
     if (response !== 0) return buildMenus();
   }
@@ -378,31 +462,35 @@ async function toggleShare() {
 function buildMenus() {
   const guard = (fn) => () => Promise.resolve(fn()).catch(fatal);
   const open = (hash) => guard(() => { showWindow(); win.webContents.send('go', hash); });
+  // macOS names these by itself only in the language the app was started in, so they are named here.
+  const role = (name, label, more) => ({ role: name, label: tr(label), ...more });
+  const line = { type: 'separator' };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'AIteam', submenu: [
-      { role: 'about' }, { label: 'Check for Updates…', click: guard(() => { showWindow(); win.webContents.send('go', 'settings'); return updater.check(); }) }, { type: 'separator' },
-      { label: 'Settings…', accelerator: 'Cmd+,', click: open('settings') }, { label: 'Show Data in Finder', click: () => shell.openPath(dataDir) }, { type: 'separator' },
-      { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
-    { role: 'editMenu' },
-    { label: 'Team', submenu: [
-      ...teamList().map((t) => ({ label: t.name, type: 'radio', checked: t.active, click: guard(() => showTeam(t.id)) })), ...(teamList().length ? [{ type: 'separator' }] : []),
-      { label: 'Allow Unencrypted Access from This Network', type: 'checkbox', checked: settings.share, enabled: hasOwn(), click: guard(toggleShare) }] },
-    { label: 'View', submenu: [{ role: 'reload' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
-    { role: 'windowMenu' },
-    { role: 'help', submenu: [{ label: 'Watch the Demo', click: guard(openDemo) }, { label: 'AIteam on GitHub', click: () => shell.openExternal(HELP_URL) }] },
+      role('about', 'About AIteam'), { label: tr('Check for updates…'), click: guard(() => { showWindow(); win.webContents.send('go', 'settings'); return updater.check(); }) }, line,
+      { label: tr('Settings…'), accelerator: 'Cmd+,', click: open('settings') }, { label: tr('Show data in Finder'), click: () => shell.openPath(dataDir) }, line,
+      role('hide', 'Hide AIteam'), role('hideOthers', 'Hide others'), role('unhide', 'Show all'), line, role('quit', 'Quit AIteam')] },
+    { label: tr('Edit'), submenu: [role('undo', 'Undo'), role('redo', 'Redo'), line, role('cut', 'Cut'), role('copy', 'Copy'), role('paste', 'Paste'), role('pasteAndMatchStyle', 'Paste and match style'), role('delete', 'Delete'), role('selectAll', 'Select all')] },
+    { label: tr('Team'), submenu: [
+      ...teamList().map((x) => ({ label: x.name, type: 'radio', checked: x.active, click: guard(() => showTeam(x.id)) })), ...(teamList().length ? [line] : []),
+      { label: tr('Allow unencrypted access from this network'), type: 'checkbox', checked: settings.share, enabled: hasOwn(), click: guard(toggleShare) }] },
+    { label: tr('View'), submenu: [role('reload', 'Reload'), line, role('resetZoom', 'Actual size'), role('zoomIn', 'Zoom in'), role('zoomOut', 'Zoom out'), line, role('togglefullscreen', 'Full screen')] },
+    { role: 'windowMenu', label: tr('Window'), submenu: [role('minimize', 'Minimize'), role('zoom', 'Zoom'), line, role('front', 'Bring all to front')] },
+    { role: 'help', label: tr('Help'), submenu: [{ label: tr('Watch the demo'), click: guard(openDemo) }, { label: tr('AIteam on GitHub'), click: () => shell.openExternal(HELP_URL) }] },
   ]));
-  tray?.setContextMenu(Menu.buildFromTemplate([{ label: 'Open AIteam', click: showWindow }, ...(updater.status.state === 'ready' ? [{ label: `Restart to Update to ${updater.status.version}`, click: ACTIONS.installUpdate }] : []), { type: 'separator' }, { label: 'Quit AIteam', role: 'quit' }]));
+  tray?.setContextMenu(Menu.buildFromTemplate([{ label: tr('Open AIteam'), click: showWindow }, ...(updater.status.state === 'ready' ? [{ label: tr`Restart to update to ${updater.status.version}`, click: ACTIONS.installUpdate }] : []), line, role('quit', 'Quit AIteam')]));
 }
 
 function fatal(err) {
   console.error(err);
-  dialog.showErrorBox('AIteam ran into a problem', err.message);
+  dialog.showErrorBox(tr('AIteam ran into a problem'), tError(err.message));
 }
 
 // ---- start -----------------------------------------------------------------
 
-/** Settings written by version 0.1.0. */
+/** Settings written by earlier versions. */
 function migrate() {
+  if ('careful' in settings) save({ careful: undefined, mode: settings.careful ? 'ask' : 'folder' }); // until 0.5.0
   const { team, ...rest } = settings;
   const old = team && parseTeamLink(team);
   if ('team' in settings) save({ team: undefined, active: hasOwn() ? 'own' : null });
@@ -430,11 +518,14 @@ function teamLines() {
 
 function startAgents() {
   const send = (name) => (value) => { if (win && !win.isDestroyed()) win.webContents.send(name, value); };
-  setup = new Setup({ proxy: proxyVariables });
+  setup = new Setup({ proxy: proxyVariables, keys });
+  library = new LocalLibrary({ dir: path.join(dataDir, 'library'), state: (key) => runner.lines.get(key)?.state, memory: { load: () => settings, save }, keys, fetch: (...args) => session.fromPartition('updates').fetch(...args) });
+  voice = new Voice(app.isPackaged ? path.join(process.resourcesPath, 'aiteam-voice') : path.join(root, 'build', 'native', 'aiteam-voice'));
+  voice.on('voice', send('voice'));
   setup.on('job', send('job'));
   setup.on('screen', (id, data) => send('screen')({ id, data }));
   chats = new Chats({
-    dir: path.join(dataDir, 'chats'), setup, version: app.getVersion(), memory: { load: () => settings, save }, ...(process.env.AITEAM_DATA && { home: path.join(dataDir, 'work') }),
+    dir: path.join(dataDir, 'chats'), setup, library, version: app.getVersion(), memory: { load: () => settings, save }, ...(process.env.AITEAM_DATA && { home: path.join(dataDir, 'work') }),
     teams: teamLines,
     team() {
       const joined = active();
@@ -454,7 +545,8 @@ async function begin() {
   migrate();
   if (settings.active === null && hasOwn()) save({ active: 'own' });
   // The app carries its own Node.js, so agents that start a local command need nothing else.
-  Object.assign(local, { name: fullName(), mcp: [process.execPath, path.join(root, 'bin', 'aiteam.js'), 'mcp'], mcpEnv: { ELECTRON_RUN_AS_NODE: '1' } });
+  setLanguage(language());
+  Object.assign(local, { language: language(), name: fullName(), mcp: [process.execPath, path.join(root, 'bin', 'aiteam.js'), 'mcp'], mcpEnv: { ELECTRON_RUN_AS_NODE: '1' } });
   updater = new Updater({
     version: app.getVersion(), arch: process.arch, bundle: app.isPackaged ? path.resolve(process.execPath, '../../..') : null, dir: path.join(dataDir, 'update'),
     script: path.join(root, 'app', 'install-update.sh'), feed: process.env.AITEAM_UPDATES, // the feed is only changed by tests
@@ -485,6 +577,8 @@ async function begin() {
   setInterval(look, UPDATE_EVERY);
 }
 
+// The language of spell checking and of macOS's own windows is fixed before the app is ready.
+try { const chosen = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).language; if (chosen) app.commandLine.appendSwitch('lang', chosen === 'zh' ? 'zh-CN' : 'en-US'); } catch { /* first start */ }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   if (app.isPackaged && !process.env.AITEAM_DATA) app.setAsDefaultProtocolClient('aiteam');
@@ -495,7 +589,7 @@ else {
     const busy = chats?.working() ?? [];
     if (!quitting && busy.length && !process.env.AITEAM_DATA) {
       const names = busy.map((s) => s.name).join(', ');
-      const choice = dialog.showMessageBoxSync({ type: 'warning', buttons: ['Quit', 'Cancel'], defaultId: 1, cancelId: 1, message: `${names} ${busy.length === 1 ? 'is' : 'are'} still working.`, detail: 'Quitting stops them. The conversation is kept, and you can go on later.' });
+      const choice = dialog.showMessageBoxSync({ type: 'warning', buttons: [tr('Quit'), tr('Cancel')], defaultId: 1, cancelId: 1, message: tr`Still working: ${names}`, detail: tr('Quitting stops them. The conversation is kept, and you can go on later.') });
       if (choice === 1) { event.preventDefault(); return; }
     }
     quitting = true;
@@ -503,6 +597,7 @@ else {
   app.on('will-quit', (event) => {
     event.preventDefault();
     runner?.stop();
+    voice?.stop(true);
     chats?.end();
     setup?.end();
     if (settings.autoUpdate) updater?.install({ reopen: false });

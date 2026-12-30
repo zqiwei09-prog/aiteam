@@ -1,0 +1,4 @@
+/* What macOS shows when it asks for a permission. */
+NSMicrophoneUsageDescription = "麦克风按钮打开时，AIteam 会把你说的话写下来。";
+NSSpeechRecognitionUsageDescription = "AIteam 会把你说的话转成消息文字。";
+NSLocalNetworkUsageDescription = "AIteam 通过本地网络连接团队成员和他们的智能体。";

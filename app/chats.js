@@ -38,9 +38,9 @@ export function free(dir, name) {
 
 export class Chats extends EventEmitter {
   /** `team()` is the team on screen: { key, url, token, name }. `memory` keeps folders, chats and agent names. */
-  constructor({ dir, setup, team, teams, memory, version, home = path.join(os.homedir(), 'AIteam') }) {
+  constructor({ dir, setup, team, teams, memory, version, library, home = path.join(os.homedir(), 'AIteam') }) {
     super();
-    Object.assign(this, { dir, setup, team, teams, memory, version, home });
+    Object.assign(this, { dir, setup, team, teams, memory, version, library, home });
     this.given = []; // files people added, which are not an agent's results
     this.syncing = new Map(); // files are moved one task at a time
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -58,6 +58,7 @@ export class Chats extends EventEmitter {
 
   /** Picks up where things stood when AIteam was closed. */
   wake(c) {
+    c.mode ??= c.careful ? 'ask' : 'folder'; // how 0.5 kept it
     for (const i of c.items) {
       if (i.type === 'ask' && !i.answer) i.answer = 'gone';
       if (i.type === 'steps') for (const s of i.list) if (s.status === 'working') s.status = 'done';
@@ -75,9 +76,9 @@ export class Chats extends EventEmitter {
     clearTimeout(c.saving);
     c.saving = setTimeout(() => { if (this.all.has(c.id)) fs.writeFileSync(this.file(c.id), JSON.stringify(c.items), { mode: 0o600 }); }, 400);
   }
-  remember() { this.memory.save({ chats: [...this.all.values()].map(({ id, team, task, tool, agent, token, name, session, role, careful, owner, title, current, relay }) => ({ id, team, task, tool, agent, token, name, session, role, careful, owner, title, current: current ?? undefined, relay })) }); }
+  remember() { this.memory.save({ chats: [...this.all.values()].map(({ id, team, task, tool, agent, token, name, session, role, mode, model, effort, owner, title, current, relay }) => ({ id, team, task, tool, agent, token, name, session, role, mode, model, effort, owner, title, current: current ?? undefined, relay })) }); }
 
-  view({ id, team, task, tool, agent, name, state, since, role, careful, items }) { return { id, team, task, tool, agent, name, state, since, role, careful, items }; }
+  view({ id, team, task, tool, agent, name, state, since, role, mode, model, effort, answers, items, queue }) { return { id, team, task, tool, agent, name, state, since, role, mode, model, effort, answers, items, waiting: queue.map((q) => q.shown ?? q.text) }; }
   list() { return [...this.all.values()].map((c) => this.view(c)); }
   /** Sends the window what changed. Text arrives in many small pieces, so they are bundled. */
   changed(c) {
@@ -141,6 +142,15 @@ export class Chats extends EventEmitter {
     return at;
   }
   useFolder(task, at) { this.memory.save({ folders: { ...this.memory.load().folders, [this.key(task)]: at } }); }
+
+  // ---- more folders --------------------------------------------------------
+
+  /** Folders on this Mac that the task's agents may look into. They stay here; only what agents write is shared. */
+  sources(task, team) { return (this.memory.load().sources?.[this.key(task, team)] ?? []).filter((p) => exists(p.path)); }
+  setSources(task, places) {
+    this.memory.save({ sources: { ...this.memory.load().sources, [this.key(task)]: places.map((p) => ({ path: p.path, write: Boolean(p.write) })) } });
+    for (const c of this.all.values()) if (c.task === task && c.team === this.team().key) this.restart(c);
+  }
 
   /** Copies what the person adds into the task's "Materials" folder. The originals are never touched. */
   async add(task, title, files) {
@@ -250,7 +260,7 @@ export class Chats extends EventEmitter {
   }
   record(c) {
     if (this.private) return;
-    c.run = this.call(this.server(c), 'agent', 'run-start', { brief: c.task, job: c.current?.job, asked: c.current?.shown ?? c.current?.text, model: c.model }, c.token).then(({ id }) => id, () => null);
+    c.run = this.call(this.server(c), 'agent', 'run-start', { brief: c.task, job: c.current?.job, asked: c.current?.shown ?? c.current?.text, model: c.answers }, c.token).then(({ id }) => id, () => null);
   }
   report(c) {
     // The first step shows at once, the following ones in bundles.
@@ -258,7 +268,7 @@ export class Chats extends EventEmitter {
       c.reporting = null;
       c.reportedAt = Date.now();
       const id = await c.run;
-      if (id && c.current) this.call(this.server(c), 'agent', 'run-progress', { id, steps: this.doing(c), model: c.model }, c.token).catch(() => {});
+      if (id && c.current) this.call(this.server(c), 'agent', 'run-progress', { id, steps: this.doing(c), model: c.answers }, c.token).catch(() => {});
     }, Math.max(50, (c.reportedAt ?? 0) + TELL_MS - Date.now()));
   }
   /** Shares the results of a turn, then closes its record. Whoever asked for the work gets the answer last. */
@@ -272,7 +282,7 @@ export class Chats extends EventEmitter {
     const id = await run;
     const team = this.teamOf(c.team);
     const outputs = team && made.length ? await this.push(team, c.task, made, { token: c.token, run: id }) : [];
-    if (id) await this.call(this.server(c), 'agent', 'run-end', { id, status, steps, reply, model: c.model, seconds, outputs }, c.token).catch(() => {});
+    if (id) await this.call(this.server(c), 'agent', 'run-end', { id, status, steps, reply, model: c.answers, seconds, outputs }, c.token).catch(() => {});
     if (job) this.waiters?.get(job)?.({ ok: status === 'done', text: reply, outputs });
     return made;
   }
@@ -296,13 +306,13 @@ export class Chats extends EventEmitter {
   get(id) { const c = this.all.get(id); if (!c) throw new Error('This agent is no longer on the task.'); return c; }
 
   /** Puts agents on a task. `members` are [{ tool, role }]. */
-  async join({ task, title, owner, members, careful = Boolean(this.memory.load().careful), team = this.team() }) {
+  async join({ task, title, owner, members, mode = this.memory.load().mode ?? 'folder', team = this.team() }) {
     this.folder(task, title, team.key);
     const made = [];
-    for (const { tool: id, role } of members) {
+    for (const { tool: id, role, model, effort } of members) {
       const tool = agentTool(id);
       const who = await this.identity(team, tool, owner, task);
-      const c = { id: `c${randomUUID().slice(0, 8)}`, team: team.key, task, tool: id, agent: who.id, token: who.token, name: who.name, role: role || undefined, careful, owner, teamName: team.name, title, state: 'idle', since: Date.now(), items: [], queue: [] };
+      const c = { id: `c${randomUUID().slice(0, 8)}`, team: team.key, task, tool: id, agent: who.id, token: who.token, name: who.name, role: role || undefined, mode, model: model || undefined, effort: effort || undefined, owner, teamName: team.name, title, state: 'idle', since: Date.now(), items: [], queue: [] };
       this.all.set(c.id, c);
       this.reserved.delete(who.id);
       made.push(c);
@@ -363,14 +373,17 @@ export class Chats extends EventEmitter {
     const { url } = this.server(c);
     const team = this.teamOf(c.team)?.name ?? '';
     const others = [...this.all.values()].filter((x) => x !== c && x.team === c.team && x.task === c.task).map((x) => x.name);
-    const env = { ...await this.setup.env(), AITEAM_TOKEN: c.token };
+    const env = { ...await this.setup.env(), ...this.setup.keyFor?.(c.tool), AITEAM_TOKEN: c.token };
     const Driver = driverFor(tool);
-    const driver = new Driver({ bin, args: Array.isArray(tool.talk) ? tool.talk : [], cwd, env, version: this.version, resume: c.session, careful: c.careful, mcp: { url: `${url}/mcp`, token: c.token },
-      introduction: introduction({ me: c.name, owner: c.owner, team, brief: c.task, others, role: c.role }), config: await this.config(c, `${url}/mcp`) });
+    const extra = await this.library?.forAgent(this.teamOf(c.team) ?? { key: c.team }) ?? { skills: [], plugins: [], places: [] };
+    const own = this.sources(c.task, c.team);
+    const driver = new Driver({ bin, args: Array.isArray(tool.talk) ? tool.talk : [], cwd, env, version: this.version, resume: c.session, mode: c.mode, model: c.model, effort: c.effort, places: [...own, ...extra.places], plugins: extra.plugins, mcp: { url: `${url}/mcp`, token: c.token },
+      introduction: introduction({ me: c.name, owner: c.owner, team, brief: c.task, others, role: c.role, places: own, skills: extra.skills, mode: c.mode }), config: await this.config(c, `${url}/mcp`, extra.plugins) });
     c.driver = driver;
     const now = (handler) => (event) => { if (c.driver === driver) handler(event); };
     driver.on('session', now(({ id }) => { c.session = id; this.remember(); }));
-    driver.on('model', now(({ name }) => { c.model = name; this.report(c); }));
+    driver.on('model', now(({ name }) => { c.answers = name; this.report(c); this.changed(c); }));
+    driver.on('options', (o) => this.keepOptions(c.tool, o));
     driver.on('text', now((e) => this.text(c, e)));
     driver.on('step', now((e) => this.step(c, e)));
     driver.on('ask', now((e) => { c.items.push({ id: e.id, type: 'ask', at: Date.now(), kind: e.kind, title: e.title, detail: e.detail?.slice(0, 4000), always: e.always }); this.set(c, 'asking'); }));
@@ -438,6 +451,7 @@ export class Chats extends EventEmitter {
     c.current = null;
     this.remember();
     this.set(c, 'idle');
+    if (c.stale) { c.stale = false; this.restart(c); }
     this.emit('finished', { id: c.id, text: last?.text ?? '' });
     const next = c.queue.shift();
     if (next) this.deliver(c, next.text, next.files, next);
@@ -535,18 +549,40 @@ export class Chats extends EventEmitter {
     this.remember();
     this.emit('list', this.list());
   }
-  setCareful(id, careful) {
+  /** A change of settings takes effect with the next message. The conversation itself goes on. */
+  restart(c) { if (c.state === 'idle') { c.driver?.close(); c.driver = null; } else c.stale = true; }
+  adjust(id, { mode, model, effort }) {
     const c = this.get(id);
-    c.careful = careful;
-    if (c.state === 'idle') { c.driver?.close(); c.driver = null; } // takes effect with the next message
+    if (mode !== undefined) { if (!['ask', 'folder', 'read'].includes(mode)) throw new Error('Unknown choice.'); c.mode = mode; }
+    if (model !== undefined) c.model = model || undefined;
+    if (effort !== undefined) c.effort = effort || undefined;
+    this.restart(c);
     this.remember();
     this.changed(c);
+  }
+
+  // ---- what a tool offers ---------------------------------------------------
+
+  keepOptions(tool, o) { if (o.models?.length) this.memory.save({ toolOptions: { ...this.memory.load().toolOptions, [tool]: { ...o, at: Date.now() } } }); }
+  /** Models and levels of effort, as the program itself lists them. Remembered for a day. */
+  async options(id) {
+    const known = this.memory.load().toolOptions?.[id];
+    if (known && Date.now() - known.at < 86_400_000) return known;
+    const tool = agentTool(id);
+    const bin = await this.setup.bin(id);
+    if (!bin) return known ?? { models: [], efforts: [] };
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-look-'));
+    try {
+      const o = await driverFor(tool).options({ bin, args: Array.isArray(tool.talk) ? tool.talk : [], cwd, env: { ...await this.setup.env(), ...this.setup.keyFor?.(id) }, version: this.version });
+      this.keepOptions(id, o);
+      return o;
+    } catch { return known ?? { models: [], efforts: [] }; } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
   }
 
   // ---- Claude Code's permission questions ----------------------------------
 
   /** Claude Code asks a tool of ours before it does something it may not. It is only reachable from this Mac, with a key. */
-  async config(c, url) {
+  async config(c, url, plugins = []) {
     if (c.tool !== 'claude') return null;
     if (!this.guard) {
       this.guardKey = randomUUID() + randomUUID();
@@ -556,6 +592,7 @@ export class Chats extends EventEmitter {
     }
     const at = path.join(this.dir, `${c.id}.mcp`);
     fs.writeFileSync(at, JSON.stringify({ mcpServers: {
+      ...Object.fromEntries(plugins.map((p) => [p.name, p.url ? { type: 'http', url: p.url, headers: p.headers } : { command: p.command, args: p.args, env: p.env }])),
       aiteam: { type: 'http', url, headers: { Authorization: `Bearer ${c.token}` } },
       aiteam_permission: { type: 'http', url: `http://127.0.0.1:${this.guard.address().port}/${c.id}`, headers: { Authorization: `Bearer ${this.guardKey}` }, timeout: PATIENCE_MS } } }), { mode: 0o600 });
     return at;
