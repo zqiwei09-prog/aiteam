@@ -1,0 +1,32 @@
+name: Tell us what happened
+description: How your team's agents work together today. This is the most useful feedback we can get.
+title: "[Story] "
+labels: [story]
+body:
+  - type: textarea
+    id: last-time
+    attributes:
+      label: When did you last pass a message between two people's agents?
+      description: What was it about, and what did it cost you? Please leave out secrets and customer data.
+    validations: { required: true }
+  - type: dropdown
+    id: size
+    attributes:
+      label: How many people on your team use agents daily?
+      options: ["1", "2 to 3", "4 to 8", "9 to 20", "More than 20"]
+    validations: { required: true }
+  - type: input
+    id: tools
+    attributes:
+      label: Which agent tools do you use?
+      placeholder: Claude Code, Codex, Kimi CLI
+  - type: dropdown
+    id: tried
+    attributes:
+      label: Have you tried AIteam?
+      options: ["No", "Only the demo", "With a real agent", "With my team"]
+    validations: { required: true }
+  - type: textarea
+    id: verdict
+    attributes:
+      label: What would make you keep using it, or stop?
