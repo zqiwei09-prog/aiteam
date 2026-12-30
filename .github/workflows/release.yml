@@ -3,36 +3,28 @@ name: release
 on:
   push:
     branches: [main]
-  workflow_dispatch: # to try again by hand when GitHub had no Mac available
+  workflow_dispatch: # to try again by hand
 permissions:
   contents: write
 concurrency: release
+# GitHub sometimes has no Mac of one kind free and gives up after a while. Then the next kind is tried.
 jobs:
-  mac:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="v$(node -p 'require("./package.json").version')"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
-      - if: steps.version.outputs.new == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - if: steps.version.outputs.new == 'true'
-        run: npm ci && npm test
-      # Only this step can read the Apple secrets.
-      - if: steps.version.outputs.new == 'true'
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-          MAC_CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
-          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: .github/release.sh
+  first:
+    uses: ./.github/workflows/build.yml
+    with:
+      mac: macos-latest
+    secrets: inherit
+  second:
+    needs: first
+    if: ${{ always() && needs.first.result != 'success' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      mac: macos-15
+    secrets: inherit
+  third:
+    needs: [first, second]
+    if: ${{ always() && needs.first.result != 'success' && needs.second.result != 'success' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      mac: macos-15-intel
+    secrets: inherit
