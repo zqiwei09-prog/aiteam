@@ -3,6 +3,7 @@ name: release
 on:
   push:
     branches: [main]
+  workflow_dispatch: # to try again by hand when GitHub had no Mac available
 permissions:
   contents: write
 concurrency: release
