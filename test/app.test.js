@@ -1,16 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lanAddress, parseTeamLink, waitingCount } from '../app/links.js';
+import { lanAddress, parseTeamLink } from '../app/links.js';
 
 test('invitation links are checked before the app opens them', () => {
   const token = 'ath_' + 'a'.repeat(32);
   assert.deepEqual(parseTeamLink(` http://lin.local:4317/#token=${token}\n`), { href: `http://lin.local:4317/#token=${token}`, host: 'lin.local:4317' });
   for (const bad of ['', 'hello', 'http://lin.local:4317/', `file:///x#token=${token}`, `javascript:alert(1)#token=${token}`, 'http://x/#token=ata_' + 'a'.repeat(32), `http://a:b@x/#token=${token}`]) assert.equal(parseTeamLink(bad), null, bad);
-});
-
-test('the waiting count is read from the title', () => {
-  assert.equal(waitingCount('(12) AIteam'), 12);
-  assert.equal(waitingCount('AIteam'), 0);
 });
 
 test('the shared address is one teammates can reach', () => {

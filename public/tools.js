@@ -20,14 +20,15 @@ export const TOOLS = [
   { id: 'trae', maker: 'ByteDance', name: 'TRAE', steps: ['In TRAE, open Settings, then MCP.', 'Choose Add, then Add manually, and paste this.'], text: (u, a) => generic(u, a) },
   { id: 'traecli', maker: 'ByteDance', name: 'TRAE CLI', file: '~/.trae/traecli.toml', text: (u) => `[mcp_servers.aiteam]\nurl = "${u}"\nbearer_token_env_var = "AITEAM_TOKEN"`, env: true },
   { id: 'http', maker: 'Anything else', name: 'Other tool (HTTP)', text: (u, a) => generic(u, a, { type: 'http' }), note: 'Works with tools that support MCP over Streamable HTTP and custom headers. The key names differ slightly between tools.' },
-  { id: 'stdio', maker: 'Anything else', name: 'Other tool (local command)', stdio: true, note: 'For tools that can only start a local command. The computer running the tool needs AIteam installed too.' },
+  { id: 'stdio', maker: 'Anything else', name: 'Other tool (local command)', stdio: true, note: 'For tools that can only start a local command.' },
 ];
 
 /** Turns a tool, an address and a token into what the person has to copy. */
-export function setup(id, { url, token, mcp, mcpEnv }) {
+export function setup(id, { url, publicUrl, token, mcp, mcpEnv }) {
   const tool = TOOLS.find((t) => t.id === id);
   if (!tool) throw new Error(`Unknown tool "${id}"`);
-  const address = `${url.replace(/\/+$/, '')}/mcp`;
+  const reach = tool.cloud && publicUrl?.startsWith('https:') ? publicUrl : url;
+  const address = `${reach.replace(/\/+$/, '')}/mcp`;
   const auth = `Bearer ${token}`;
   const out = { tool, copy: '', intro: '', steps: tool.steps ?? [], notes: [] };
   if (tool.stdio) {
@@ -45,10 +46,6 @@ export function setup(id, { url, token, mcp, mcpEnv }) {
   if (tool.after) out.notes.push(tool.after);
   if (tool.note) out.notes.push(tool.note);
   if (tool.secretFile) out.notes.push('This file contains your token, so do not commit it.');
-  const { protocol, hostname } = new URL(url);
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
-  if (tool.cloud && (local || protocol !== 'https:')) out.warning = `${tool.name} runs in the cloud, so it can only reach a public https:// address. This server is at ${url}. It cannot connect until the server has a public HTTPS address.`;
-  else if (local) out.notes.push('This address works only on the computer that runs AIteam. For other computers, turn on Share on Local Network in the Team menu first.');
-  else if (protocol === 'http:') out.notes.push('If the Mac that hosts AIteam gets a new network address, this agent has to be connected again.');
+  if (tool.cloud && !reach.startsWith('https:')) out.warning = `${tool.name} runs in the cloud, so it can only reach a team hosted at a public https:// address. This team is not.`;
   return out;
 }

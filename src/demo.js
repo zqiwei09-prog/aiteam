@@ -15,6 +15,9 @@ const t = {
   held: 'Deployment declined. Holding on staging and waiting for direction', live: 'Billing API is live. Watching for errors',
   deliver: 'The upgrade page is on staging: price, 14-day trial, Stripe Checkout and the welcome screen.',
   ev: [['Paid with a Stripe test card on staging', 'Plan unlocked in 4 seconds, receipt received'], ['Opened the page on a phone-sized screen', 'No overflow, button reachable'], ['Used a declined test card', 'Clear message, no plan unlocked']],
+  items: [['Compare prices of similar tools', 'kimi'], ['Billing API', 'codex'], ['Upgrade page', 'claude'], ['Write the pricing copy', 'maya'], ['Check the receipt text', 'you']],
+  mayaStatus: 'Pricing copy, then support questions', junStatus: 'Reviewing the upgrade page',
+  talk1: 'I will write the pricing copy today. @Claude please leave the headline to me.', talk2: 'Will do. I left a placeholder where the headline goes.', talk3: '@Lin the copy is ready whenever you want to look.',
   risks: 'Not tested with real cards. Yearly billing is not included.',
 };
 
@@ -23,7 +26,11 @@ export function runDemo(store, url, { pace = 2600 } = {}) {
   const kimi = store.addAgent(you.id, { name: 'Kimi', client: 'Kimi CLI' });
   const codex = store.addAgent(maya.id, { name: 'Codex', client: 'Codex' });
   const claude = store.addAgent(jun.id, { name: 'Claude', client: 'Claude Code' });
-  store.createBrief(you.id, t.brief);
+  store.nameTeam(you.id, { name: 'Harbor' });
+  store.createBrief(you.id, { ...t.brief, agents: [kimi.id, codex.id, claude.id] });
+  const ids = { kimi: kimi.id, codex: codex.id, claude: claude.id, maya: maya.id, you: you.id };
+  for (const [text, owner] of t.items) store.addItem(you.id, { text, owner: ids[owner] });
+  for (const [m, status] of [[maya, t.mayaStatus], [jun, t.junStatus]]) { store.arrive(m.id); store.setStatus(m.id, { text: status }); }
 
   const pause = (n = 1) => new Promise((r) => setTimeout(r, pace * n));
   const as = (agent) => async (action, body) => {
@@ -36,18 +43,25 @@ export function runDemo(store, url, { pace = 2600 } = {}) {
   const decision = ([topic, choice, why, rejected]) => ({ topic, choice, why, rejected });
 
   async function story() {
-    await k('checkin', { doing: t.kimi1, scope: ['research/pricing'] }); await pause(0.4);
-    await x('checkin', { doing: t.codex1, scope: ['api/billing'] }); await pause(0.4);
-    await c('checkin', { doing: t.claude1, scope: ['web/upgrade'] }); await pause();
+    const done = (id) => ({ id, status: 'done' });
+    store.setPresence(maya.id, { viewing: 'b1' });
+    store.changeItem(maya.id, { id: 'i4', status: 'doing' });
+    await k('checkin', { doing: t.kimi1, scope: ['research/pricing'] }); await k('item', { id: 'i1', status: 'doing' }); await pause(0.4);
+    await x('checkin', { doing: t.codex1, scope: ['api/billing'] }); await x('item', { id: 'i2', status: 'doing' }); await pause(0.4);
+    await c('checkin', { doing: t.claude1, scope: ['web/upgrade'] }); await c('item', { id: 'i3', status: 'doing' }); await pause();
+    store.comment(maya.id, { brief: 'b1', text: t.talk1 }); await pause();
     await x('decide', decision(t.provider)); await pause();
-    await k('decide', decision(t.price)); await pause();
+    await k('decide', decision(t.price)); await k('item', done('i1')); await c('comment', { text: t.talk2 }); await pause();
     await c('decide', decision(t.trial1)); await pause();
     const { conflict } = await x('decide', decision(t.trial2)); await pause(1.6);
     await x('concede', { conflict, why: t.concede }); await pause();
     const q = await c('ask', { question: t.ask, topic: t.askTopic, context: t.askCtx }); await pause(1.4);
     await x('answer', { question: q.id, answer: t.ans, sure: true }); await pause();
+    store.changeItem(maya.id, done('i4')); store.comment(maya.id, { brief: 'b1', text: t.talk3 }); store.setPresence(jun.id, { state: 'away' });
     await k('ask', { question: t.human, to: 'human', context: t.humanCtx }); await pause();
+    await x('item', done('i2'));
     const gate = await x('gate', { kind: 'deploy', action: t.gate, because: t.because, reversible: true }); await pause();
+    await c('item', done('i3'));
     await c('deliver', { summary: t.deliver, evidence: t.ev.map(([check, result]) => ({ check, result })), risks: t.risks });
     let verdict;
     do { verdict = await x('wait', { id: gate.id, seconds: 45 }); } while (verdict.status === 'open');

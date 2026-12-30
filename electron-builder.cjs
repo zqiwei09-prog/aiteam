@@ -13,14 +13,17 @@ module.exports = {
   appId: 'io.github.zqiwei09-prog.aiteam',
   productName: 'AIteam',
   copyright: 'Apache 2.0',
-  files: ['app', 'bin', 'src', 'public'],
+  files: ['app', 'bin', 'src', 'public', '!node_modules/@number0/iroh/{src,test,Cargo.toml,build.rs}'],
   electronLanguages: ['en'],
   artifactName: 'AIteam-${version}-${arch}.${ext}',
+  protocols: [{ name: 'AIteam invitation', schemes: ['aiteam'] }],
+  asarUnpack: ['node_modules/@number0/**'],
   forceCodeSigning: signed,
   mac: {
     category: 'public.app-category.productivity',
     icon: 'build/icon.png',
-    target: [{ target: 'dmg', arch: ['arm64', 'x64'] }],
+    // People download the dmg. Installed copies update themselves from the zip.
+    target: ['dmg', 'zip'].map((target) => ({ target, arch: ['arm64', 'x64'] })),
     extendInfo: { NSLocalNetworkUsageDescription: 'AIteam connects teammates and their agents on your network.' },
     ...(signed
       ? { hardenedRuntime: true, notarize: true, entitlements: 'build/entitlements.plist', entitlementsInherit: 'build/entitlements.plist' }

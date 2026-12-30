@@ -1,0 +1,197 @@
+// Small building blocks shared by every screen. Text always goes in as text, never as HTML.
+import { html, useState, useEffect, useRef, useErrorBoundary } from './vendor.js';
+import { ICONS } from './icons.js';
+
+export { html, useState, useEffect, useRef };
+export const native = window.aiteam ?? null; // present only inside the Mac app
+
+/** Everything the screens read. `state` comes from the team's server; the rest belongs to this window. */
+export const app = { state: null, online: true, route: { view: 'team' }, dialog: null, toast: null, update: null, teams: [], redraw() {} };
+
+let token = localStorage.getItem('aiteam-token');
+export const getToken = () => token;
+export function setToken(next) {
+  token = next;
+  if (next) localStorage.setItem('aiteam-token', next); else localStorage.removeItem('aiteam-token');
+}
+
+export async function api(path, body) {
+  let res;
+  try {
+    res = await fetch(`/api/${path}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body) });
+  } catch { throw new Error('AIteam is not responding. It will reconnect by itself.'); }
+  const out = await res.json();
+  if (!res.ok) throw Object.assign(new Error(out.error), { status: res.status });
+  return out;
+}
+
+let toastTimer;
+export function toast(text, action) {
+  app.toast = { text, action };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { app.toast = null; app.redraw(); }, 5000);
+  app.redraw();
+}
+
+/** Runs something a person asked for. Failures are shown and returned as null. */
+export async function act(path, body = {}) {
+  try { return await api(`human/${path}`, body); } catch (err) { toast(err.message); return null; }
+}
+
+export const go = (hash) => { location.hash = hash; };
+export const openDialog = (name, props = {}) => { app.dialog = { name, props }; app.redraw(); };
+export const closeDialog = () => { app.dialog = null; app.redraw(); };
+
+// ---- looking things up -----------------------------------------------------
+
+export const isAgent = (id) => /^a\d+$/.test(id ?? '');
+export const nameOf = (id) => app.state.names[id] ?? 'AIteam';
+export const isMe = (id) => id === app.state.me;
+export const you = (id) => (isMe(id) ? 'you' : nameOf(id));
+export const You = (id) => (isMe(id) ? 'You' : nameOf(id));
+export const member = (id) => app.state.members.find((m) => m.id === id);
+export const agent = (id) => app.state.agents.find((a) => a.id === id);
+export const task = (id) => app.state.briefs.find((b) => b.id === id);
+export const decision = (id) => app.state.decisions.find((d) => d.id === id);
+export const REQUESTS = { g: 'gates', q: 'questions', c: 'conflicts', r: 'deliveries' };
+export const request = (id) => app.state[REQUESTS[id?.[0]]]?.find((x) => x.id === id);
+export const tasksOpen = () => app.state.briefs.filter((b) => b.status !== 'done');
+
+/** Everything waiting for a person, oldest first. */
+export function requests() {
+  const s = app.state;
+  const open = (list, test = () => true) => list.filter((x) => x.status === 'open' && test(x));
+  return [...open(s.gates), ...open(s.questions, (q) => q.reachedHuman), ...open(s.conflicts, (c) => c.reachedHuman), ...open(s.deliveries)].sort((a, b) => a.at - b.at);
+}
+export const mine = () => requests().filter((x) => isMe(x.for));
+
+const relative = new Intl.RelativeTimeFormat('en', { style: 'narrow', numeric: 'auto' });
+export function ago(at) {
+  const minutes = Math.round((Date.now() - at) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return relative.format(-minutes, 'minute');
+  if (minutes < 1440) return relative.format(-Math.round(minutes / 60), 'hour');
+  return relative.format(-Math.round(minutes / 1440), 'day');
+}
+/** A length of time, for "waiting 12 min". */
+export function since(at) {
+  const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
+  return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} d`;
+}
+
+export const PRESENCE = { active: 'Here now', away: 'Away', offline: 'Offline' };
+export const KINDS = {
+  deploy: ['Deploy', 'rocket'], spend: ['Spend money', 'credit-card'], delete: ['Delete data', 'trash-2'], send: ['Contact people outside', 'mail'],
+  access: ['Change access', 'key-round'], merge: ['Merge code', 'git-merge'], other: ['Something else', 'shield'],
+};
+export const TASK_STATUS = { open: 'In progress', review: 'Ready for review', done: 'Done' };
+
+/** Keeps a fault in one part from freezing the whole window. */
+export function Guard({ children }) {
+  const [error, reset] = useErrorBoundary((err) => console.error(err));
+  if (!error) return children;
+  return html`<div class="empty" role="alert"><h3>This part could not be shown</h3><p>${error.message}</p><${Button} onClick=${reset}>Try again<//></div>`;
+}
+
+// ---- pieces ----------------------------------------------------------------
+
+export const Icon = ({ name, size = 16 }) => html`<svg class="icon" width=${size} height=${size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" dangerouslySetInnerHTML=${{ __html: ICONS[name] }} />`;
+
+const initials = (name, bot) => {
+  if (bot) return [...name.replace(/^.*['’]s\s+/, '')].slice(0, 2).join('');
+  const words = name.replace(/['’]s\b/g, '').split(/[\s-]+/).filter(Boolean);
+  return ((words.length > 1 ? words[0][0] + words.at(-1)[0] : [...name].slice(0, 1).join('')) || '?').toUpperCase();
+};
+
+/** People are round, agents are square and share their owner's colour, everywhere in the app. */
+export function Avatar({ id, size = 28, presence = true }) {
+  const bot = isAgent(id);
+  const m = !bot && member(id);
+  const state = bot ? agent(id)?.now.state : m?.presence;
+  return html`<span class="avatar ${bot ? 'bot' : ''} tint${Number((bot ? agent(id)?.owner ?? id : id)?.slice(1) || 0) % 8}" style=${{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
+    ${initials(nameOf(id), bot)}${presence && state && html`<i class="dot ${state}" />`}
+  </span>`;
+}
+
+export const Who = ({ id, size = 22 }) => html`<span class="who"><${Avatar} id=${id} size=${size} presence=${false} /><b>${You(id)}</b></span>`;
+
+export function Faces({ ids, size = 24, label }) {
+  if (!ids.length) return null;
+  return html`<span class="faces" title=${ids.map(nameOf).join(', ')} role="img" aria-label="${label ?? ''} ${ids.map(nameOf).join(', ')}">${ids.slice(0, 5).map((id) => html`<${Avatar} key=${id} id=${id} size=${size} />`)}${ids.length > 5 && html`<small>+${ids.length - 5}</small>`}</span>`;
+}
+
+export function Button({ children, icon, kind = '', busyLabel, onClick, ...rest }) {
+  const [busy, setBusy] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  const click = async (e) => {
+    if (busy) return;
+    const work = onClick?.(e);
+    if (!work?.then) return;
+    setBusy(true);
+    try { await work; } finally { if (alive.current) setBusy(false); }
+  };
+  return html`<button type="button" class="button ${kind}" aria-busy=${busy} onClick=${click} ...${rest}>${icon && html`<${Icon} name=${icon} />`}${children && html`<span>${busy && busyLabel ? busyLabel : children}</span>`}</button>`;
+}
+export const IconButton = ({ icon, label, onClick, ...rest }) => html`<button type="button" class="icon-button" aria-label=${label} title=${label} onClick=${onClick} ...${rest}><${Icon} name=${icon} /></button>`;
+export const Keys = ({ children }) => html`<kbd>${children}</kbd>`;
+
+export function Field({ label, hint, children }) {
+  return html`<label class="field"><span>${label}</span>${children}${hint && html`<small>${hint}</small>`}</label>`;
+}
+
+export function CopyBox({ value, label = 'Copy', kind = '' }) {
+  const [done, setDone] = useState(false);
+  const copy = async () => { await navigator.clipboard.writeText(value); setDone(true); setTimeout(() => setDone(false), 2000); };
+  return html`<div class="copy"><pre tabindex="0">${value}</pre><${Button} kind=${kind} icon=${done ? 'check' : 'copy'} onClick=${copy}>${done ? 'Copied' : label}<//></div>`;
+}
+
+/** A small menu that closes on Escape, on a click elsewhere, or after a choice. */
+export function Menu({ trigger, label, children, align = 'left', up = false }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef();
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (!root.current?.contains(e.target)) setOpen(false); };
+    const key = (e) => {
+      if (e.key === 'Escape') { setOpen(false); root.current?.querySelector('button')?.focus(); e.stopPropagation(); }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const items = [...root.current.querySelectorAll('[role=menuitem]')];
+        const next = items.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
+        items.at(next % items.length)?.focus();
+        e.preventDefault();
+      }
+    };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', key, true);
+    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', key, true); };
+  }, [open]);
+  return html`<div class="menu" ref=${root}>
+    <button type="button" class="menu-trigger" aria-haspopup="menu" aria-expanded=${open} aria-label=${label} title=${label} onClick=${() => setOpen(!open)}>${trigger}</button>
+    ${open && html`<div class="menu-list ${align} ${up ? 'up' : ''}" role="menu" onClick=${(e) => { if (e.target.closest('[role=menuitem]')) setOpen(false); }}>${children}</div>`}
+  </div>`;
+}
+export const MenuItem = ({ icon, children, hint, onClick, checked, danger }) => html`<button type="button" role="menuitem" class="menu-item ${danger ? 'danger' : ''}" onClick=${onClick}>${icon && html`<${Icon} name=${icon} />`}<span>${children}</span>${hint && html`<small>${hint}</small>`}${checked && html`<${Icon} name="check" />`}</button>`;
+
+/** Picks a person (and optionally an agent). */
+export function PersonMenu({ value, onPick, label, agents = false, none, align, children }) {
+  const Row = (id) => html`<button type="button" role="menuitem" class="menu-item" key=${id} onClick=${() => onPick(id)}><${Avatar} id=${id} size=${22} /><span>${nameOf(id)}${isMe(id) ? ' (you)' : ''}</span>${value === id && html`<${Icon} name="check" />`}</button>`;
+  return html`<${Menu} label=${label} align=${align} trigger=${children}>
+    ${none && html`<${MenuItem} icon="circle" onClick=${() => onPick(null)}>${none}<//>`}
+    ${app.state.members.map((m) => Row(m.id))}
+    ${agents && app.state.agents.length > 0 && html`<hr />${app.state.agents.map((a) => Row(a.id))}`}
+  <//>`;
+}
+
+export function Empty({ icon, title, children, action }) {
+  return html`<div class="empty">${icon && html`<${Icon} name=${icon} size=${28} />`}<h3>${title}</h3><p>${children}</p>${action}</div>`;
+}
+
+/** What an agent is up to, in words. The dot repeats it in colour. */
+export function agentLine(a) {
+  const { state, on } = a.now;
+  const what = { approval: 'approval', answer: 'an answer', agreement: 'agreement', review: 'a review' }[a.now.for];
+  if (state === 'waiting') return `Waiting for ${on ? you(on) : 'someone'}: ${what}`;
+  if (state === 'quiet') return `Quiet, last heard ${ago(a.now.heard)}`;
+  return { new: 'Not connected yet', idle: 'Connected, no work yet', working: 'Working' }[state];
+}

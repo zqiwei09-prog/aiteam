@@ -19,11 +19,26 @@ const HUMAN = {
   settle: (s, me, b) => s.settleConflict(me, b),
   review: (s, me, b) => s.review(me, b),
   policy: (s, me, b) => s.setPolicy(me, b),
-  invite: (s, me, b) => s.addMember(b.name, me),
+  edit: (s, me, b) => s.changeBrief(me, b),
+  item: (s, me, b) => s.addItem(me, b),
+  'item-change': (s, me, b) => s.changeItem(me, b),
+  'item-remove': (s, me, b) => s.removeItem(me, b),
+  comment: (s, me, b) => s.comment(me, b),
+  route: (s, me, b) => s.route(me, b),
+  status: (s, me, b) => s.setStatus(me, b),
+  presence: (s, me, b) => s.setPresence(me, b),
+  team: (s, me, b) => s.nameTeam(me, b),
+  'invite-reset': (s, me) => s.resetInvite(me),
+  'member-remove': (s, me, b) => s.removeMember(me, b),
   connect: (s, me, b) => s.addAgent(me, b),
   revoke: (s, me, b) => s.revokeAgent(me, b),
 };
-const AGENT = Object.fromEntries(['checkin', 'decide', 'concede', 'ask', 'answer', 'gate', 'deliver', 'sync'].map((k) => [k, (s, me, b) => s[k](me, b)]));
+const AGENT = {
+  ...Object.fromEntries(['checkin', 'decide', 'concede', 'ask', 'answer', 'gate', 'deliver', 'sync', 'comment'].map((k) => [k, (s, me, b) => s[k](me, b)])),
+  item: (s, me, b) => (b.id ? s.changeItem(me, { id: b.id, status: b.status }) : s.addItem(me, { brief: b.brief, text: b.text, owner: me })),
+};
+const API_VERSION = 2; // raise when an older window could no longer work with this server
+const JOIN_TRIES_PER_MINUTE = 20;
 
 async function readJson(req) {
   let size = 0;
@@ -68,6 +83,7 @@ async function serveMcp(store, who, req, res, json) {
     throw new RuleError('This address needs an agent token in the Authorization header.', 401);
   }
   store.markConnected(who.id);
+  store.heard(who.id);
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     throw new RuleError('Only POST is supported.', 405);
@@ -83,11 +99,23 @@ async function serveMcp(store, who, req, res, json) {
   res.end();
 }
 
-export function createServer(store, { info = {} } = {}) {
+export function serveInterface(req, res) {
+  secure(res);
+  return serveStatic(req, new URL(req.url, 'http://localhost').pathname, res);
+}
+
+function secure(res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+}
+
+/** `inviteLink` turns an invitation secret into a link, and makes this team reachable if it is not yet. */
+export function createServer(store, { info = {}, inviteLink } = {}) {
+  let joinTries = 0;
+  const view = (me) => ({ ...store.snapshot(), me, info: { ...info, api: API_VERSION } });
   const server = http.createServer(async (req, res) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    secure(res);
     const json = (status, body) => {
       if (res.destroyed) return;
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -95,20 +123,36 @@ export function createServer(store, { info = {} } = {}) {
     };
     try {
       const { pathname } = new URL(req.url, 'http://localhost');
-      const who = store.authenticate((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''));
+      const token = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
+      const who = store.authenticate(token);
       if (pathname === '/mcp') return await serveMcp(store, who, req, res, json);
       if (!pathname.startsWith('/api/')) return serveStatic(req, pathname, res);
+      if (pathname === '/api/join' && req.method === 'POST') {
+        if (joinTries >= JOIN_TRIES_PER_MINUTE) throw new RuleError('Too many attempts. Try again in a minute.', 429);
+        joinTries += 1;
+        const { id, token } = store.join(await readJson(req));
+        return json(200, { id, token, team: store.snapshot().team });
+      }
       if (!who) throw new RuleError('Missing or unknown token.', 401);
       const [, , side, action] = pathname.split('/');
 
       if (req.method === 'GET' && ['state', 'events'].includes(side) && who.kind !== 'member') throw new RuleError('Only a human can do this.', 403);
-      if (req.method === 'GET' && side === 'state') return json(200, { ...store.snapshot(), me: who.id, info });
+      if (req.method === 'GET' && side === 'state') return json(200, view(who.id));
       if (req.method === 'GET' && side === 'events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-        const send = () => res.write(`data: ${store.seq}\n\n`);
-        const beat = setInterval(() => res.write(': ping\n\n'), 20_000);
-        store.on('change', send);
-        res.on('close', () => { clearInterval(beat); store.off('change', send); });
+        // The whole view travels with each change, which saves far-away teammates a round trip.
+        let queued = null;
+        const send = () => {
+          queued = null;
+          if (!store.authenticate(token)) return res.end();
+          res.write(`data: ${JSON.stringify(view(who.id))}\n\n`);
+        };
+        const soon = () => { queued ??= setTimeout(send, 40); };
+        const beat = setInterval(() => res.write(': ping\n\n'), 8_000);
+        const leave = store.arrive(who.id);
+        store.on('change', soon);
+        store.on('presence', soon);
+        res.on('close', () => { clearInterval(beat); clearTimeout(queued); store.off('change', soon); store.off('presence', soon); leave(); });
         return send();
       }
       if (req.method !== 'POST') throw new RuleError('Not found.', 404);
@@ -119,19 +163,25 @@ export function createServer(store, { info = {} } = {}) {
       const body = await readJson(req);
       if (side === 'agent') {
         store.markConnected(who.id);
+        store.heard(who.id);
         return json(200, await agentAction(store, who.id, action, body, res));
+      }
+      if (action === 'invite') {
+        const { secret, expires } = store.currentInvite(who.id);
+        return json(200, { link: inviteLink ? await inviteLink(secret) : `${info.url}/#join=${secret}`, expires });
       }
       if (!Object.hasOwn(HUMAN, action)) throw new RuleError('Not found.', 404);
       return json(200, HUMAN[action](store, who.id, body) ?? { ok: true });
     } catch (err) {
+      if (res.destroyed) return undefined; // the caller hung up
       if (!(err instanceof RuleError)) console.error(err);
       if (res.headersSent) return res.end();
       json(err instanceof RuleError ? err.status : 500, { error: err instanceof RuleError ? err.message : 'Something went wrong on the server.' });
     }
   });
-  const timer = setInterval(() => store.tick(), 2000);
-  timer.unref();
-  server.on('close', () => clearInterval(timer));
+  const timers = [setInterval(() => store.tick(), 2000), setInterval(() => { joinTries = 0; }, 60_000), setInterval(() => store.emit('presence'), 60_000)];
+  timers.forEach((t) => t.unref());
+  server.on('close', () => timers.forEach(clearInterval));
   return server;
 }
 

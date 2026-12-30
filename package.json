@@ -1,6 +1,6 @@
 {
   "name": "aiteam",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Your team's coding agents tell each other what they decided, settle what they can, and only interrupt a human when it matters.",
   "type": "module",
   "bin": {
@@ -12,9 +12,10 @@
   "scripts": {
     "start": "electron .",
     "serve": "node bin/aiteam.js serve",
+    "join": "node bin/aiteam.js join",
     "demo": "node bin/aiteam.js demo",
     "test": "node --test",
-    "dist": "electron-builder --mac --publish never"
+    "dist": "node .github/both-chips.mjs && electron-builder --mac --publish never"
   },
   "keywords": [
     "ai-agents",
@@ -37,5 +38,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/zqiwei09-prog/aiteam.git"
+  },
+  "dependencies": {
+    "@number0/iroh": "2.0.0"
   }
 }

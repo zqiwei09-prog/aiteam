@@ -6,6 +6,12 @@ import { redactDeep } from './redact.js';
 
 export const GATE_KINDS = ['deploy', 'spend', 'delete', 'send', 'access', 'merge', 'other'];
 export const MAX_DEPTH = 3; // follow-up questions before a human is pulled in
+const INVITE_DAYS = 7;
+const QUIET_AFTER_MS = 15 * 60_000; // an agent that has not called for this long is shown as quiet
+const ITEM_STATES = ['todo', 'doing', 'done'];
+// What the activity feed shows. Everything else is bookkeeping.
+const FEED = new Set(['member.added', 'member.removed', 'agent.connected', 'agent.checkin', 'brief.created', 'brief.changed', 'item.added', 'item.changed', 'comment.added',
+  'decision.made', 'conflict.opened', 'conflict.settled', 'question.asked', 'question.answered', 'question.escalated', 'gate.requested', 'gate.decided', 'delivery.made', 'delivery.reviewed']);
 
 export class RuleError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -58,6 +64,13 @@ export class Store extends EventEmitter {
     this.conflicts = new Map();
     this.gates = new Map();
     this.deliveries = new Map();
+    this.items = new Map();
+    this.comments = new Map();
+    this.feed = [];
+    this.team = null;
+    this.invite = null;
+    this.live = new Map(); // who is here right now; never written to disk
+    this.pulse = new Map(); // last call from each agent; never written to disk
     this.policy = Object.fromEntries(GATE_KINDS.map((k) => [k, 'ask']));
     if (file) this.load();
   }
@@ -93,6 +106,10 @@ export class Store extends EventEmitter {
 
   apply({ seq, at, type, by, data }) {
     this.seq = seq;
+    if (FEED.has(type)) {
+      this.feed.push({ seq, at, type, by, id: data.id, brief: data.brief, note: data.doing ?? data.status ?? data.verdict });
+      if (this.feed.length > 200) this.feed.shift();
+    }
     const put = (map, prefix, extra) => {
       this.counters[prefix] = Number(data.id.slice(prefix.length));
       map.set(data.id, { ...data, ...extra, by, at, updated: seq });
@@ -100,13 +117,28 @@ export class Store extends EventEmitter {
     const patch = (map, id, changes) => Object.assign(map.get(id), changes, { updated: seq });
     switch (type) {
       case 'member.added': put(this.members, 'm', {}); break;
+      case 'member.removed': patch(this.members, data.id, { removed: true, tokenHash: null }); break;
+      case 'member.status': patch(this.members, by, { status: data.text, statusAt: at }); break;
+      case 'team.named': this.team = data.name; break;
+      case 'invite.created': this.invite = data; break;
+      case 'invite.reset': this.invite = null; break;
       case 'agent.added': put(this.agents, 'a', { status: null, seen: 0 }); break;
-      case 'agent.revoked': patch(this.agents, data.id, { revoked: true, tokenHash: null, status: null }); break;
+      case 'agent.revoked':
+        patch(this.agents, data.id, { revoked: true, tokenHash: null, status: null });
+        // Nobody is left to act on the answer, so its open requests are withdrawn.
+        for (const map of [this.gates, this.questions]) for (const x of map.values()) if (x.by === data.id && x.status === 'open') patch(map, x.id, { status: 'withdrawn' });
+        break;
       case 'agent.connected': patch(this.agents, by, { connected: at }); break;
       case 'agent.checkin': patch(this.agents, by, { status: { ...data, at } }); break;
       case 'agent.seen': this.agents.get(by).seen = data.upTo; break;
       case 'policy.set': this.policy[data.kind] = data.mode; break;
-      case 'brief.created': put(this.briefs, 'b', { status: 'open' }); break;
+      case 'brief.created': put(this.briefs, 'b', { status: 'open', lead: data.lead ?? by, agents: data.agents ?? [] }); break;
+      case 'brief.changed': patch(this.briefs, data.id, data); break;
+      case 'item.added': put(this.items, 'i', { status: 'todo' }); break;
+      case 'item.changed': patch(this.items, data.id, data); break;
+      case 'item.removed': this.items.delete(data.id); break;
+      case 'comment.added': put(this.comments, 'n', {}); break;
+      case 'request.routed': patch(this.requests(data.id), data.id, { routed: data.to }); break;
       case 'decision.made':
         put(this.decisions, 'd', { status: data.contested ? 'contested' : 'active' });
         for (const id of data.replaces) patch(this.decisions, id, { status: 'replaced', replacedBy: data.id });
@@ -133,6 +165,7 @@ export class Store extends EventEmitter {
       case 'delivery.reviewed': {
         const d = patch(this.deliveries, data.id, { status: data.verdict, note: data.note, reviewedBy: by, reviewedAt: at });
         patch(this.briefs, d.brief, { status: data.verdict === 'accepted' ? 'done' : 'open' });
+        if (data.verdict === 'accepted') for (const a of this.agents.values()) if (a.status?.brief === d.brief) a.status = null;
         break;
       }
       default: throw new Error(`unknown event type "${type}"`);
@@ -148,11 +181,82 @@ export class Store extends EventEmitter {
     return { id, token };
   }
 
+  nameTeam(member, { name }) {
+    this.ownerOnly(member);
+    this.commit('team.named', member, { name: text(name, 'name', { max: 40 }) });
+  }
+
+  get owner() { return this.members.values().next().value?.id; }
+  ownerOnly(member) { if (member !== this.owner) throw new RuleError(`Only ${this.nameOf(this.owner)}, who hosts this team, can do this.`, 403); }
+
+  /** One link for the whole team. It stops working after a week or when the host resets it. */
+  currentInvite(member) {
+    if (!this.invite || this.invite.expires <= this.now()) {
+      this.commit('invite.created', member, { secret: randomBytes(16).toString('hex'), expires: this.now() + INVITE_DAYS * 86_400_000 });
+    }
+    return this.invite;
+  }
+
+  resetInvite(member) {
+    this.ownerOnly(member);
+    this.commit('invite.reset', member, {});
+  }
+
+  join({ secret, name }) {
+    const label = text(name, 'name', { max: 40 });
+    if (!this.invite || this.invite.expires <= this.now() || hash(String(secret)) !== hash(this.invite.secret)) throw new RuleError('This invitation has expired or was reset. Ask your teammate for a new one.', 403);
+    if (this.taken(label)) throw new RuleError(`Someone called "${label}" is already on this team. Add an initial or surname.`, 409);
+    return this.addMember(label);
+  }
+
+  taken(label) {
+    const same = (x) => x.name.toLowerCase() === label.toLowerCase();
+    return [...this.members.values()].some((m) => !m.removed && same(m)) || [...this.agents.values()].some((a) => !a.revoked && same(a));
+  }
+
+  /** The host can remove anyone; everyone can leave. */
+  removeMember(member, { id }) {
+    if (id !== member) this.ownerOnly(member);
+    this.find(this.members, id, 'person');
+    if (id === this.owner) throw new RuleError('The person hosting the team cannot be removed.', 409);
+    for (const a of this.agents.values()) if (a.owner === id && !a.revoked) this.commit('agent.revoked', member, { id: a.id });
+    this.commit('member.removed', member, { id });
+  }
+
+  setStatus(member, { text: words }) {
+    this.commit('member.status', member, { text: text(words, 'text', { max: 100, required: false }) });
+  }
+
+  // Presence is kept in memory only: it is about now, not history.
+  arrive(member) {
+    const p = this.live.get(member) ?? { streams: 0, state: 'active', viewing: null };
+    this.live.set(member, { ...p, streams: p.streams + 1 });
+    this.emit('presence');
+    return () => {
+      const now = this.live.get(member);
+      this.live.set(member, { ...now, streams: now.streams - 1, viewing: now.streams > 1 ? now.viewing : null, seen: this.now() });
+      this.emit('presence');
+    };
+  }
+
+  setPresence(member, { state, viewing }) {
+    const p = this.live.get(member) ?? { streams: 0 };
+    const next = { ...p, state: state === 'away' ? 'away' : 'active', viewing: this.briefs.has(viewing) ? viewing : null };
+    if (next.state === p.state && next.viewing === p.viewing) return;
+    this.live.set(member, next);
+    this.emit('presence');
+  }
+
+  /** Called on every agent request, so the team can see which agents are really running. */
+  heard(agent) {
+    const before = this.pulse.get(agent) ?? 0;
+    this.pulse.set(agent, this.now());
+    if (this.now() - before > 60_000) this.emit('presence');
+  }
+
   addAgent(owner, { name, client }) {
     const label = text(name, 'name', { max: 40 });
-    if ([...this.agents.values()].some((a) => !a.revoked && a.name.toLowerCase() === label.toLowerCase())) {
-      throw new RuleError(`An agent called "${label}" is already connected.`, 409);
-    }
+    if (this.taken(label)) throw new RuleError(`The name "${label}" is already used in this team.`, 409);
     const token = newToken('ata_');
     const id = this.nextId('a');
     this.commit('agent.added', owner, { id, name: label, client: text(client, 'client', { max: 40 }), owner, tokenHash: hash(token) });
@@ -160,7 +264,8 @@ export class Store extends EventEmitter {
   }
 
   revokeAgent(member, { id }) {
-    this.find(this.agents, id, 'agent');
+    const a = this.find(this.agents, id, 'agent');
+    if (a.owner !== member) this.ownerOnly(member);
     this.commit('agent.revoked', member, { id });
   }
 
@@ -201,7 +306,120 @@ export class Store extends EventEmitter {
 
   // ---- what humans do ----------------------------------------------------
 
-  createBrief(member, { title, goal, done_when, constraints }) {
+  person(id) {
+    const m = this.find(this.members, id, 'person');
+    if (m.removed) throw new RuleError(`${m.name} is no longer on this team.`, 409);
+    return m.id;
+  }
+
+  agentIds(ids) {
+    return [...new Set(list(ids, 'agents'))].map((id) => {
+      const a = this.find(this.agents, id, 'agent');
+      if (a.revoked) throw new RuleError(`${a.name} is no longer connected.`, 409);
+      return a.id;
+    });
+  }
+
+  changeBrief(member, { id, lead, agents, title, goal, done_when, constraints }) {
+    const b = this.brief(this.find(this.briefs, id, 'task').id);
+    const next = { id: b.id };
+    if (lead !== undefined) next.lead = this.person(lead);
+    if (agents !== undefined) next.agents = this.agentIds(agents);
+    if (title !== undefined) next.title = text(title, 'title', { max: 120 });
+    if (goal !== undefined) next.goal = text(goal, 'goal', { max: 4000 });
+    if (done_when !== undefined) next.done_when = text(done_when, 'done_when', { max: 2000 });
+    if (constraints !== undefined) next.constraints = text(constraints, 'constraints', { max: 2000, required: false });
+    this.commit('brief.changed', member, next);
+  }
+
+  // ---- shared by people and agents ----------------------------------------
+
+  /** Who does what. An item belongs to a person, an agent or nobody yet. */
+  addItem(by, { brief, text: words, owner }) {
+    const b = this.brief(brief);
+    const id = this.nextId('i');
+    this.commit('item.added', by, { id, brief: b.id, text: text(words, 'text', { max: 200 }), owner: this.assignee(owner) });
+    return { id };
+  }
+
+  changeItem(by, { id, status, owner, text: words }) {
+    const item = this.find(this.items, id, 'item');
+    this.brief(item.brief);
+    const next = { id, brief: item.brief };
+    if (status !== undefined) {
+      if (!ITEM_STATES.includes(status)) throw new RuleError(`status must be one of ${ITEM_STATES.join(', ')}.`);
+      next.status = status;
+    }
+    if (owner !== undefined) next.owner = this.assignee(owner);
+    else if (status === 'doing' && !item.owner) next.owner = by;
+    if (words !== undefined) next.text = text(words, 'text', { max: 200 });
+    this.commit('item.changed', by, next);
+  }
+
+  removeItem(member, { id }) {
+    this.brief(this.find(this.items, id, 'item').brief);
+    this.commit('item.removed', member, { id });
+  }
+
+  assignee(id) {
+    if (!id) return null;
+    return this.agents.has(id) ? this.agentIds([id])[0] : this.person(id);
+  }
+
+  comment(by, { brief, text: words }) {
+    const b = this.brief(brief, { writable: false });
+    const body = text(words, 'text', { max: 2000 });
+    const id = this.nextId('n');
+    this.commit('comment.added', by, { id, brief: b.id, text: body, mentions: this.mentions(body) });
+    return { id };
+  }
+
+  mentions(body) {
+    const found = [];
+    let rest = body.toLowerCase();
+    const names = [...this.members.values()].filter((m) => !m.removed).concat([...this.agents.values()].filter((a) => !a.revoked)).sort((a, b) => b.name.length - a.name.length);
+    for (const { id, name } of names) {
+      const at = `@${name.toLowerCase()}`;
+      if (rest.includes(at)) { found.push(id); rest = rest.replaceAll(at, ' '); }
+    }
+    return found;
+  }
+
+  requests(id) {
+    const map = { g: this.gates, q: this.questions, c: this.conflicts, r: this.deliveries }[String(id)[0]];
+    if (!map?.has(id)) throw new RuleError(`No request with id "${id}".`, 404);
+    return map;
+  }
+
+  route(member, { id, to }) {
+    if (this.requests(id).get(id).status !== 'open') throw new RuleError('This was already dealt with.', 409);
+    this.commit('request.routed', member, { id, to: this.person(to) });
+  }
+
+  /** The person expected to answer: an agent's owner approves its actions, the task lead does the rest. */
+  responsible(x) {
+    const wanted = x.routed ?? (this.gates.has(x.id) ? this.agents.get(x.by)?.owner : this.briefs.get(x.brief)?.lead);
+    return this.members.get(wanted) && !this.members.get(wanted).removed ? wanted : this.owner;
+  }
+
+  /** What an agent is doing right now, and whom it is waiting for. */
+  agentState(a) {
+    if (!a.connected) return { state: 'new' };
+    const mine = (map) => [...map.values()].findLast((x) => x.by === a.id && x.status === 'open');
+    const gate = mine(this.gates);
+    if (gate) return { state: 'waiting', for: 'approval', on: this.responsible(gate), ref: gate.id, since: gate.at };
+    const q = mine(this.questions);
+    if (q) return { state: 'waiting', for: 'answer', on: q.reachedHuman ? this.responsible(q) : q.to, ref: q.id, since: q.at };
+    const c = [...this.conflicts.values()].find((x) => x.status === 'open' && x.decisions.some((d) => this.decisions.get(d).by === a.id));
+    if (c) return { state: 'waiting', for: 'agreement', on: c.reachedHuman ? this.responsible(c) : c.decisions.map((d) => this.decisions.get(d).by).find((id) => id !== a.id), ref: c.id, since: c.at };
+    const r = mine(this.deliveries);
+    if (r) return { state: 'waiting', for: 'review', on: this.responsible(r), ref: r.id, since: r.at };
+    const heard = Math.max(this.pulse.get(a.id) ?? 0, a.status?.at ?? 0);
+    if (!a.status) return { state: 'idle', heard };
+    return { state: this.now() - heard > QUIET_AFTER_MS ? 'quiet' : 'working', heard };
+  }
+
+  createBrief(member, { title, goal, done_when, constraints, lead, agents }) {
     const id = this.nextId('b');
     this.commit('brief.created', member, {
       id,
@@ -209,6 +427,8 @@ export class Store extends EventEmitter {
       goal: text(goal, 'goal', { max: 4000 }),
       done_when: text(done_when, 'done_when', { max: 2000 }),
       constraints: text(constraints, 'constraints', { max: 2000, required: false }),
+      lead: lead ? this.person(lead) : member,
+      agents: this.agentIds(agents),
     });
     return { id };
   }
@@ -429,17 +649,28 @@ export class Store extends EventEmitter {
         ...mine(this.deliveries).filter((d) => ['accepted', 'changes'].includes(d.status) && news(d)),
         ...[...this.conflicts.values()].filter((c) => c.status === 'settled' && c.settledBy !== agent && news(c) && c.decisions.some((d) => this.decisions.get(d).by === agent)),
       ].map((x) => this.outcome(x.id)),
+      messages: [...this.comments.values()].filter((n) => n.at && n.updated > me.seen && n.by !== agent && this.concerns(n, me))
+        .map((n) => ({ brief: n.brief, from: this.nameOf(n.by) + (this.isHuman(n.by) ? ' (human)' : ''), text: n.text, mentions_you: n.mentions.includes(agent) || undefined })),
+      your_items: [...this.items.values()].filter((i) => i.owner === agent && i.status !== 'done' && this.briefs.get(i.brief).status !== 'done')
+        .map((i) => ({ id: i.id, brief: i.brief, text: i.text, status: i.status })),
     };
     const open = [...this.briefs.values()].filter((b) => b.status !== 'done');
-    const focus = brief ? this.brief(brief, { writable: false }) : open.length === 1 ? open[0] : null;
+    const assigned = open.filter((b) => b.agents.includes(agent));
+    const focus = brief ? this.brief(brief, { writable: false }) : open.length === 1 ? open[0] : assigned.length === 1 ? assigned[0] : null;
     const result = {
       you: me.name,
-      open_briefs: open.map((b) => ({ id: b.id, title: b.title, status: b.status })),
+      open_briefs: open.map((b) => ({ id: b.id, title: b.title, status: b.status, assigned_to_you: b.agents.includes(agent) || undefined })),
       inbox,
       brief: focus && this.digest(focus, agent),
     };
-    if (inbox.results.length) this.commit('agent.seen', agent, { upTo: this.seq });
+    if (inbox.results.length || inbox.messages.length) this.commit('agent.seen', agent, { upTo: this.seq });
     return result;
+  }
+
+  /** People's messages reach every agent on the task; agents' messages only reach whom they mention. */
+  concerns(n, agent) {
+    if (n.mentions.includes(agent.id)) return true;
+    return this.isHuman(n.by) && !n.mentions.length && (agent.status?.brief === n.brief || this.briefs.get(n.brief).agents.includes(agent.id));
   }
 
   /** What a newcomer needs, decisions first. Deliberately not a transcript. */
@@ -456,6 +687,7 @@ export class Store extends EventEmitter {
         .map((q) => ({ question: q.text, answer: q.answer })),
       teammates: [...this.agents.values()].filter((a) => a.id !== agent && a.status?.brief === b.id)
         .map((a) => ({ agent: a.name, doing: a.status.doing, scope: a.status.scope })),
+      items: here(this.items).map((i) => ({ id: i.id, text: i.text, status: i.status, owner: i.owner ? this.nameOf(i.owner) : undefined })),
       changes_requested: b.status === 'open' && lastReview ? lastReview.note : undefined,
     };
   }
@@ -472,12 +704,18 @@ export class Store extends EventEmitter {
   snapshot() {
     const strip = ({ tokenHash, seen, ...rest }) => rest;
     const all = (map) => [...map.values()];
+    const routed = (x) => (x.status === 'open' ? { ...x, for: this.responsible(x) } : x);
     return {
       seq: this.seq, now: this.now(), metrics: this.metrics(), policy: this.policy, gateKinds: GATE_KINDS,
-      members: all(this.members).map(strip), agents: all(this.agents).filter((a) => !a.revoked).map(strip),
+      team: this.team ?? `${this.nameOf(this.owner)}'s team`, owner: this.owner,
+      members: all(this.members).filter((m) => !m.removed).map((m) => {
+        const p = this.live.get(m.id);
+        return { ...strip(m), presence: p?.streams > 0 ? p.state : 'offline', viewing: p?.streams > 0 ? p.viewing : null, seen: p?.seen };
+      }),
+      agents: all(this.agents).filter((a) => !a.revoked).map((a) => ({ ...strip(a), now: this.agentState(a) })),
       names: Object.fromEntries([...all(this.members), ...all(this.agents)].map((x) => [x.id, x.name])),
-      briefs: all(this.briefs), decisions: all(this.decisions), questions: all(this.questions),
-      conflicts: all(this.conflicts), gates: all(this.gates), deliveries: all(this.deliveries),
+      briefs: all(this.briefs), decisions: all(this.decisions), items: all(this.items), comments: all(this.comments).slice(-500), feed: this.feed,
+      questions: all(this.questions).map(routed), conflicts: all(this.conflicts).map(routed), gates: all(this.gates).map(routed), deliveries: all(this.deliveries).map(routed),
     };
   }
 }

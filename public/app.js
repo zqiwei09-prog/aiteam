@@ -1,312 +1,219 @@
-import { t } from './strings.js';
-import { TOOLS, setup } from './tools.js';
+// Starts the window: signing in, live updates, navigation and the frame around every screen.
+import { render } from './vendor.js';
+import { html, useState, useEffect, native, app, api, getToken, setToken, go, openDialog, closeDialog, isMe, nameOf, member, task, mine, tasksOpen,
+  Icon, Avatar, Button, IconButton, Keys, Field, Menu, MenuItem, Guard } from './ui.js';
+import { TeamView, InboxView, TaskView, SettingsView, decide } from './views.js';
+import { Dialog, JoinForm } from './dialogs.js';
 
-if (navigator.userAgent.includes('Electron')) document.documentElement.classList.add('app');
-const $ = (id) => document.getElementById(id);
-const hash = new URLSearchParams(location.hash.slice(1));
-if (hash.get('token')) localStorage.setItem('aiteam-token', hash.get('token'));
-if (location.hash) history.replaceState(null, '', location.pathname);
+const root = document.getElementById('app');
+if (native) document.documentElement.classList.add('native');
 
-let token = localStorage.getItem('aiteam-token');
-let state = null, focusBrief = null, composing = false, stale = false, online = true;
-const drafts = new Map(); // text typed into cards survives live updates
+// ---- frame -----------------------------------------------------------------
 
-// ---- helpers ---------------------------------------------------------------
+function TeamMenu() {
+  const s = app.state;
+  const mark = html`<span class="team-mark">${[...s.team][0].toUpperCase()}</span>`;
+  return html`<${Menu} label="Team menu" trigger=${html`${mark}<strong>${s.team}</strong><${Icon} name="chevrons-up-down" size=${14} />`}>
+    ${app.teams.length > 1 && html`${app.teams.map((t) => html`<${MenuItem} key=${t.id} checked=${t.active} hint=${t.hosted ? 'This Mac' : ''} onClick=${() => !t.active && native.switchTeam(t.id)}>${t.name}<//>`)}<hr />`}
+    <${MenuItem} icon="user-plus" onClick=${() => openDialog('invite')}>Invite people<//><${MenuItem} icon="settings" onClick=${() => go('settings')}>Settings<//>
+    ${native && !s.info.demo && html`<hr /><${MenuItem} icon="link" onClick=${() => openDialog('join')}>Join another team<//>${!app.teams.some((t) => t.hosted) && html`<${MenuItem} icon="plus" onClick=${() => native.newTeam()}>Start your own team<//>`}`}<//>`;
+}
 
-/** Builds an element. Strings always become text nodes, so agent text is never parsed as HTML. */
-function h(tag, props = {}, ...children) {
-  const [name, ...classes] = tag.split('.');
-  const el = document.createElement(name || 'div');
-  if (classes.length) el.className = classes.join(' ');
-  for (const [k, v] of Object.entries(props)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'value') el.value = v;
-    else el.setAttribute(k, v === true ? '' : v);
+function Progress({ b }) {
+  if (b.status === 'done') return html`<${Icon} name="circle-check" size=${18} />`;
+  const items = app.state.items.filter((i) => i.brief === b.id);
+  const part = items.length ? items.filter((i) => i.status === 'done').length / items.length : 0;
+  return html`<svg class="ring" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5" /><circle class="part" cx="9" cy="9" r="6.5" stroke-dasharray="${part * 40.84} 40.84" /></svg>`;
+}
+
+function Sidebar() {
+  const s = app.state;
+  const { view, id } = app.route;
+  const forMe = mine().length;
+  const [showDone, setShowDone] = useState(false);
+  const order = { active: 0, away: 1, offline: 2 };
+  const people = [...s.members].filter((m) => !isMe(m.id)).sort((a, b) => order[a.presence] - order[b.presence] || a.name.localeCompare(b.name));
+  const done = s.briefs.filter((b) => b.status === 'done').reverse();
+  const me = member(s.me);
+  const link = (hash, icon, label, badge) => html`<a class="nav" href="#${hash}" aria-current=${view === hash ? 'page' : undefined}><${Icon} name=${icon} size=${18} /><span>${label}</span>${badge > 0 && html`<b class="badge" aria-label="${badge} waiting for you">${badge}</b>`}</a>`;
+  const row = (b) => html`<a class="nav" key=${b.id} href="#task/${b.id}" aria-current=${view === 'task' && id === b.id ? 'page' : undefined}><${Progress} b=${b} /><span>${b.title}</span>${b.status === 'review' && html`<small>Review</small>`}</a>`;
+  return html`<nav class="sidebar" aria-label="Main">
+    <div class="side-top"><${TeamMenu} /></div>
+    <button type="button" class="jump" onClick=${() => openDialog('palette')}><${Icon} name="search" /><span>Go to…</span><${Keys}>⌘K<//></button>
+    ${link('team', 'users', 'Team')}${link('inbox', 'inbox', 'Inbox', forMe)}
+    <div class="side-scroll">
+      <h2>Tasks<${IconButton} icon="plus" label="New task (⌘N)" onClick=${() => openDialog('task')} /></h2>
+      ${tasksOpen().map(row)}${!tasksOpen().length && html`<p>No open tasks.</p>`}
+      ${done.length > 0 && html`<button type="button" class="nav more" aria-expanded=${showDone} onClick=${() => setShowDone(!showDone)}><${Icon} name="chevron-down" /><span>Done</span><small>${done.length}</small></button>${showDone && done.map(row)}`}
+      <h2>People<${IconButton} icon="user-plus" label="Invite people" onClick=${() => openDialog('invite')} /></h2>
+      ${people.map((m) => html`<a class="nav who-row" key=${m.id} href="#team/${m.id}"><${Avatar} id=${m.id} size=${24} /><span>${m.name}<small>${m.viewing ? `In ${task(m.viewing)?.title}` : m.status || { active: 'Here now', away: 'Away', offline: 'Offline' }[m.presence]}</small></span></a>`)}
+      ${!people.length && html`<p>Only you so far.</p>`}
+    </div>
+    ${app.update?.state === 'ready' && html`<button type="button" class="update" onClick=${() => native.installUpdate()}><${Icon} name="download" /><span><b>Version ${app.update.version} is ready</b>Restart to update</span></button>`}
+    <div class="me"><button type="button" class="nav who-row" onClick=${() => openDialog('status')} title="Set your status"><${Avatar} id=${s.me} size=${28} /><span>${me.name}<small>${me.status || 'Set a status'}</small></span></button><${IconButton} icon="settings" label="Settings" onClick=${() => go('settings')} /></div>
+  </nav>`;
+}
+
+/** Between "removed", "offline" and "not signed in", people need different things. */
+function Welcome({ message }) {
+  const [side, setSide] = useState(app.pendingInvite || message ? 'join' : null);
+  const [error, setError] = useState('');
+  const secret = app.joinSecret;
+  const submit = (fn) => async (e) => { e.preventDefault(); setError(''); try { await fn(Object.fromEntries(new FormData(e.target))); } catch (err) { setError(err.message); } };
+  const logo = html`<div class="hello"><img src="icon.svg" alt="" width="56" height="56" /><h1>Your team’s agents, working together</h1><p>See what everyone and their AI agents are doing, settle questions once, and only get interrupted when it matters.</p></div>`;
+  const alert = error && html`<p class="notice" role="alert">${error}</p>`;
+  if (!native) {
+    return html`<main class="welcome">${logo}<div class="choice">${secret
+      ? html`<h2>Join the team</h2><form onSubmit=${submit(async ({ name }) => { const out = await api('join', { secret, name }); setToken(out.token); app.joinSecret = null; start(); })}><${Field} label="Your name"><input name="name" required maxlength="40" autocomplete="name" autofocus /><//>${alert}<footer><button class="button primary" type="submit"><span>Join team</span></button></footer></form>`
+      : html`<h2>Open your link</h2><p>${message ?? 'Open the invitation a teammate sent you, or the personal link AIteam printed when it started.'}</p>`}</div></main>`;
   }
-  el.append(...children.flat(3).filter((c) => c !== null && c !== undefined && c !== false && c !== ''));
-  return el;
+  return html`<main class="welcome">${logo}
+    ${side === 'join' ? html`<div class="choice"><h2>Join a team</h2>${message && html`<p class="notice">${message}</p>`}<${JoinForm} link=${app.pendingInvite ?? ''} onCancel=${() => setSide(null)} /></div>`
+      : side === 'create' ? html`<div class="choice"><h2>Start a team</h2><p>It lives on this Mac. Your teammates connect to it.</p><form onSubmit=${submit((v) => native.createTeam(v))}><${Field} label="Team name"><input name="team" required maxlength="40" autocomplete="organization" autofocus placeholder="Acme" /><//><${Field} label="Your name"><input name="name" required maxlength="40" autocomplete="name" value=${native.local.name} /><//>${alert}<footer><button class="button primary" type="submit"><span>Start team</span></button><${Button} onClick=${() => setSide(null)}>Back<//></footer></form></div>`
+        : html`<div class="choice two"><button type="button" onClick=${() => setSide('create')}><${Icon} name="plus" size=${22} /><b>Start a team</b><span>You are the first one here.</span></button><button type="button" onClick=${() => setSide('join')}><${Icon} name="link" size=${22} /><b>Join a team</b><span>A teammate sent you an invitation.</span></button></div><p><button type="button" class="text-button" onClick=${() => native.openDemo()}>Watch the demo first</button></p>`}</main>`;
 }
 
-async function api(path, body) {
-  const res = await fetch(`/api/${path}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body) });
-  const out = await res.json();
-  if (!res.ok) throw Object.assign(new Error(out.error), { status: res.status });
-  return out;
+const VIEWS = { team: TeamView, inbox: InboxView, task: TaskView, settings: SettingsView };
+
+function Frame() {
+  const [, redraw] = useState(0);
+  useEffect(() => { app.redraw = () => redraw((n) => n + 1); app.redraw(); const timer = setInterval(app.redraw, 30_000); return () => clearInterval(timer); }, []);
+  if (app.signedOut) return html`<${Welcome} message=${app.signedOut.message} />`;
+  if (!app.state) return html`<div class="frame loading" role="status" aria-label="Loading"><nav class="sidebar" /><main><div class="skeleton line" /><div class="skeleton tall" />${app.slow && html`<p class="soft">Connecting to your team. This can take up to a minute.</p>`}</main></div>`;
+  const View = VIEWS[app.route.view] ?? TeamView;
+  return html`<div class="frame"><${Guard}><${Sidebar} /><//>
+    <main>${!app.online && html`<p class="offline" role="alert"><${Icon} name="wifi-off" /> ${isMe(app.state.owner) ? 'Reconnecting…' : `Cannot reach ${nameOf(app.state.owner)}’s computer, which hosts this team. Trying again. Your agents should hold anything that needs approval.`}</p>`}
+      ${app.online && isMe(app.state.owner) && app.state.info.reachable === false && app.state.members.length > 1 && html`<p class="offline" role="status"><${Icon} name="wifi-off" /> Teammates elsewhere cannot reach this computer right now. AIteam keeps trying.</p>`}
+      ${app.state.info.demo && html`<p class="demo-note"><${Icon} name="play" /> Demo. People and agents here are scripted, but your answers are real and they react to them.</p>`}
+      <${Guard} key=${app.route.view + (app.route.view === 'task' ? app.route.id : '')}><${View} ...${app.route} /><//></main></div>
+    <${Guard} key=${app.dialog?.name}><${Dialog} /><//><div class="toast ${app.toast ? 'on' : ''}" role="status">${app.toast?.text}</div>`;
 }
 
-let toastTimer;
-function toast(message) {
-  $('toast').textContent = message;
-  $('toast').className = 'on';
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $('toast').className = ''; }, 5000);
-}
+// ---- navigation ------------------------------------------------------------
 
-async function act(path, body, draftKey) {
-  try {
-    const out = await api(`human/${path}`, body);
-    if (draftKey) drafts.delete(draftKey);
-    await refresh();
-    return out;
-  } catch (err) { toast(err.message); return null; }
-}
-
-const name = (id) => state.names[id] ?? id;
-const isAgent = (id) => /^a\d+$/.test(id);
-function ago(at) {
-  const m = Math.floor((Date.now() - at) / 60000);
-  return m < 1 ? t.now : m < 60 ? t.min(m) : m < 1440 ? t.hr(Math.floor(m / 60)) : t.day(Math.floor(m / 1440));
-}
-/** An agent keeps one colour everywhere, like a cord on a patch panel. */
-const who = (id) => h('span.who', { class: `who ${isAgent(id) ? `cord${Number(id.slice(1)) % 6}` : 'person'}` }, h('i.jack', { 'aria-hidden': true }), name(id));
-const field = (label, input) => h('label.field', {}, h('span', {}, label), input);
-const inView = (x) => !focusBrief || x.brief === focusBrief;
-const button = (label, onclick, kind = '') => h(`button${kind && '.' + kind}`, { type: 'button', onclick }, label);
-
-function draft(key, placeholder) {
-  const el = h('textarea', { rows: 1, placeholder, 'aria-label': placeholder, 'data-key': key, value: drafts.get(key) ?? '' });
-  el.addEventListener('input', () => { drafts.set(key, el.value); grow(el); });
-  return el;
-}
-function grow(el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; }
-
-// ---- what needs a person ---------------------------------------------------
-
-function gateCard(g) {
-  const key = `gate:${g.id}`;
-  const decide = (verdict) => act('gate', { id: g.id, verdict, note: drafts.get(key) }, key);
-  return h('article.card', {},
-    h('header', {}, who(g.by), h('span', {}, t.wants), h('span.tag', {}, t.kinds[g.kind]), h('span.tag', { class: g.reversible ? 'tag' : 'tag danger' }, g.reversible ? t.undoYes : t.undoNo), h('time', {}, ago(g.at))),
-    h('h3', {}, g.action), h('p', {}, h('b', {}, t.because), ' ', g.because), draft(key, t.noteOpt),
-    h('footer', {}, button(t.approve, () => decide('approved'), 'primary'), button(t.deny, () => decide('denied'))));
-}
-
-function questionCard(q) {
-  const key = `question:${q.id}`;
-  return h('article.card', {},
-    h('header', {}, who(q.by), h('span', {}, t.asks), h('time', {}, ago(q.at))),
-    h('h3', {}, q.text), q.context && h('p', {}, q.context),
-    q.reason && h('p.quiet', {}, t.reason[q.reason], q.hint && ` ${q.hint}`), draft(key, t.answerPh),
-    h('footer', {}, button(t.answer, () => act('answer', { question: q.id, answer: drafts.get(key) }, key), 'primary')));
-}
-
-function conflictCard(c) {
-  return h('article.card', {},
-    h('header', {}, h('span', {}, t.disagree), h('b', {}, c.topic), h('time', {}, ago(c.at))),
-    h('div.sides', {}, c.decisions.map((id) => state.decisions.find((d) => d.id === id)).map((d) => h('section', {},
-      who(d.by), h('h3', {}, d.choice), h('p', {}, d.why), button(t.pick, () => act('settle', { id: c.id, winner: d.id }))))));
-}
-
-function deliveryCard(d) {
-  const key = `delivery:${d.id}`;
-  const b = state.briefs.find((x) => x.id === d.brief);
-  const review = (verdict) => {
-    if (verdict === 'changes' && !drafts.get(key)?.trim()) { toast(t.needNote); return document.querySelector(`[data-key="${key}"]`)?.focus(); }
-    return act('review', { id: d.id, verdict, note: drafts.get(key) }, key);
-  };
-  return h('article.card', {},
-    h('header', {}, who(d.by), h('span', {}, t.delivered), h('b', {}, b.title), h('time', {}, ago(d.at))),
-    h('h3', {}, d.summary), h('p.quiet', {}, h('b', {}, t.done_when), ' ', b.done_when),
-    d.evidence.length ? h('div', {}, h('b.small', {}, t.evidence), h('ul.checks', {}, d.evidence.map((e) => h('li', {}, h('span', {}, e.check), h('span', {}, e.result))))) : h('p.warn', {}, t.noEvidence),
-    d.risks && h('p', {}, h('b', {}, t.risks), ' ', d.risks), draft(key, t.changesPh),
-    h('footer', {}, button(t.accept, () => review('accepted'), 'primary'), button(t.changes, () => review('changes'))));
-}
-
-function needsYou() {
-  const pick = (list, test, card) => list.filter((x) => x.status === 'open' && test(x) && inView(x)).map(card);
-  return [
-    ...pick(state.gates, () => true, gateCard), ...pick(state.conflicts, (c) => c.reachedHuman, conflictCard),
-    ...pick(state.questions, (q) => q.reachedHuman, questionCard), ...pick(state.deliveries, () => true, deliveryCard),
-  ];
-}
-
-// ---- the rest of the page --------------------------------------------------
-
-function decisionsPanel() {
-  const rows = state.decisions.filter((d) => d.status !== 'replaced' && inView(d)).reverse();
-  if (!rows.length) return h('p.empty', {}, t.noDecisions);
-  return h('ul.decisions', {}, rows.map((d) => h('li', {},
-    h('div.topic', {}, d.topic, d.status === 'contested' && h('span.tag.danger', {}, t.disputed)),
-    h('div', {}, h('strong', {}, d.choice), h('p', {}, d.why), d.rejected && h('p.quiet', {}, h('b', {}, t.rejected), ' ', d.rejected)),
-    h('div.by', {}, who(d.by), !isAgent(d.by) && h('small', {}, t.human)))));
-}
-
-function agentsPanel() {
-  if (!state.agents.length) return h('p.empty', {}, t.noAgents);
-  return h('ul.agents', {}, state.agents.map((a) => h('li', {},
-    h('div.line', {}, who(a.id), h('small', {}, a.owner === state.me ? t.yours : t.owner(name(a.owner)), a.client !== a.name && ` · ${a.client}`),
-      button(t.revoke, async () => { if (confirm(t.revokeAsk(a.name))) await act('revoke', { id: a.id }); }, 'link')),
-    h('p', {}, a.status?.doing ?? (a.connected ? t.idle : t.offlineAgent)),
-    a.status?.scope.length ? h('p.scope', { title: t.scope }, a.status.scope.map((s) => h('code', {}, s))) : null)));
-}
-
-function betweenPanel() {
-  const items = [
-    ...state.questions.filter((q) => isAgent(q.to) && inView(q)).map((q) => ({ at: q.at, el: h('li', {},
-      h('div.link-line', {}, who(q.by), h('span.cord', { 'aria-hidden': true }), who(q.to)), h('p', {}, q.text),
-      q.status === 'answered' ? h('p.reply', {}, who(q.answeredBy), ' ', q.answer) : h('p.quiet', {}, q.reachedHuman ? t.passed : t.waitingFor(name(q.to)))) })),
-    ...state.conflicts.filter(inView).map((c) => {
-      const [a, b] = c.decisions.map((id) => state.decisions.find((d) => d.id === id));
-      const won = c.winner && state.decisions.find((d) => d.id === c.winner);
-      return { at: c.at, el: h('li', {},
-        h('div.link-line', {}, who(b.by), h('span.cord.clash', { 'aria-hidden': true }), who(a.by)),
-        h('p', {}, t.disagree, ' ', h('b', {}, c.topic)),
-        won ? h('p.reply', {}, who(c.settledBy), ` ${isAgent(c.settledBy) ? t.conceded : t.humanSettled} `, h('b', {}, won.choice), c.note && h('span.note', {}, c.note)) : h('p.quiet', {}, c.reachedHuman ? t.passed : `${b.choice} / ${a.choice}`)) };
-    }),
-  ].sort((x, y) => y.at - x.at);
-  return items.length ? h('ul.between', {}, items.map((i) => i.el)) : h('p.empty', {}, t.noBetween);
-}
-
-function briefStrip() {
-  const pick = (id) => () => { focusBrief = id; render(); };
-  return h('nav.briefs', { 'aria-label': 'Briefs' },
-    state.briefs.length > 1 && h('button.brief', { type: 'button', 'aria-pressed': String(!focusBrief), onclick: pick(null) }, h('b', {}, t.allBriefs)),
-    state.briefs.map((b) => h('button.brief', { type: 'button', 'aria-pressed': String(focusBrief === b.id || state.briefs.length === 1), onclick: pick(b.id) },
-      h('b', {}, b.title), h('span', { class: `state ${b.status}` }, t.status[b.status]))));
-}
-
-function render() {
-  if (composing) { stale = true; return; }
-  const active = document.activeElement;
-  const keep = active?.dataset?.key ? { key: active.dataset.key, from: active.selectionStart, to: active.selectionEnd } : null;
-  const needs = needsYou();
-  const total = state.metrics;
-  const b = state.briefs.find((x) => x.id === focusBrief) ?? (state.briefs.length === 1 ? state.briefs[0] : null);
-  document.title = needs.length ? `(${needs.length}) AIteam` : 'AIteam';
-
-  $('app').replaceChildren(
-    h('div.top', {},
-      h('a.logo', { href: '/' }, h('img', { src: 'icon.svg', alt: '', width: 26, height: 26 }), h('span', {}, h('b.ai', {}, 'AI'), 'team')),
-      h('p.score', {}, h('b', {}, t.settled(total.settled)), h('span', {}, t.reached(total.reached))),
-      h('div.actions', {}, button(t.rules, rulesDialog, 'link'), button(t.invite, inviteDialog, 'link'), button(t.connect, connectDialog), button(t.newBrief, briefDialog, 'primary'))),
-    ...(state.info.demo ? [h('p.demo', {}, t.demo)] : []), ...(online ? [] : [h('p.demo.warn', {}, t.offline)]),
-    ...(state.briefs.length ? [
-      briefStrip(),
-      ...(b ? [h('dl.goal', {}, [['goal', b.goal], ['done_when', b.done_when], ['constraints', b.constraints]].filter(([, v]) => v).map(([k, v]) => h('div', {}, h('dt', {}, t[k]), h('dd', {}, v))))] : []),
-      h('main', {},
-        h('div.col', {},
-          h('section.needs', { class: needs.length ? 'needs on' : 'needs' }, h('h2', {}, t.needs, ' ', needs.length > 0 && h('span.count', {}, String(needs.length))),
-            needs.length ? needs : h('p.empty', {}, h('b', {}, t.nothing), ' ', t.nothingSub)),
-          h('section', {}, h('h2', {}, t.decisions, b && b.status !== 'done' && button(t.override, () => decideDialog(b), 'link')), decisionsPanel())),
-        h('div.col.side', {}, h('section', {}, h('h2', {}, t.team), agentsPanel()), h('section', {}, h('h2', {}, t.between), betweenPanel()))),
-    ] : [h('div.first', {}, h('h1', {}, t.firstTitle), h('p', {}, t.firstBody), h('div.actions', {}, button(t.newBrief, briefDialog, 'primary'), state.info.app && button(t.watchDemo, () => window.open('/demo'))))]),
-  );
-  document.querySelectorAll('textarea[data-key]').forEach((el) => { if (el.value) grow(el); });
-  if (keep) {
-    const el = document.querySelector(`[data-key="${keep.key}"]`);
-    if (el) { el.focus({ preventScroll: true }); el.setSelectionRange(keep.from, keep.to); }
-  }
-}
-
-// ---- dialogs ---------------------------------------------------------------
-
-function openDialog(title, body, { submit, onSubmit } = {}) {
-  const form = h('form', {}, h('h2', {}, title), body,
-    h('footer', {}, submit && h('button.primary', { type: 'submit' }, submit), button(submit ? t.cancel : t.close, () => $('dialog').close())));
-  form.addEventListener('submit', async (e) => { e.preventDefault(); await onSubmit(Object.fromEntries(new FormData(form))); });
-  $('dialog').replaceChildren(form);
-  if (!$('dialog').open) $('dialog').showModal();
-}
-
-const area = (n, placeholder, rows = 2, required = true) => h('textarea', { name: n, placeholder, rows, required });
-const copyBox = (value) => h('div.copy', {}, h('pre', {}, value), button(t.copy, async (e) => { await navigator.clipboard.writeText(value); e.target.textContent = t.copied; }));
-
-function briefDialog() {
-  openDialog(t.newBrief, [field(t.title, h('input', { name: 'title', placeholder: t.titlePh, required: true, maxlength: 120 })), field(t.goal, area('goal', t.goalPh, 3)), field(t.done_when, area('done_when', t.donePh, 3)), field(t.constraints, area('constraints', t.consPh, 2, false))],
-    { submit: t.create, onSubmit: async (v) => { const out = await act('brief', v); if (out) { focusBrief = out.id; $('dialog').close(); render(); } } });
-}
-
-function decideDialog(b) {
-  openDialog(t.override, [field(t.topic, h('input', { name: 'topic', required: true, maxlength: 80, list: 'topics' })),
-    h('datalist', { id: 'topics' }, [...new Set(state.decisions.filter((d) => d.brief === b.id).map((d) => d.topic))].map((x) => h('option', { value: x }))),
-    field(t.choice, area('choice', '')), field(t.why, area('why', ''))],
-  { submit: t.override, onSubmit: async (v) => { if (await act('decide', { ...v, brief: b.id })) $('dialog').close(); } });
-}
-
-function connectDialog() {
-  const makers = [...new Set(TOOLS.map((x) => x.maker))];
-  const select = h('select', { name: 'tool' }, makers.map((m) => h('optgroup', { label: m }, TOOLS.filter((x) => x.maker === m).map((x) => h('option', { value: x.id }, x.name)))));
-  // While sharing, agents on this Mac should still use the address that never changes.
-  const choose = state.info.localUrl && state.info.localUrl !== state.info.url && location.hostname === 'localhost';
-  const where = choose && field(t.runsOn, h('select', { name: 'where' }, h('option', { value: 'here' }, t.thisMac), h('option', { value: 'away' }, t.otherComputer)));
-  openDialog(t.connect, [field(t.agentName, h('input', { name: 'name', placeholder: t.agentNamePh, required: true, maxlength: 40 })), field(t.tool, select), where],
-    { submit: t.add, onSubmit: async ({ name: label, tool, where: place }) => {
-      const out = await act('connect', { name: label, client: TOOLS.find((x) => x.id === tool).name });
-      if (!out) return;
-      const s = setup(tool, { url: place === 'here' ? state.info.localUrl : state.info.url, token: out.token, mcp: state.info.mcp, mcpEnv: state.info.mcpEnv });
-      openDialog(label, [
-        s.warning && h('p.warn', {}, s.warning),
-        s.steps.length > 0 && h('ol', {}, s.steps.map((x) => h('li', {}, x))),
-        h('p', {}, s.intro, ' ', t.tokenOnce), copyBox(s.copy), s.extra && copyBox(s.extra),
-        h('p', {}, t.then), s.notes.map((x) => h('p.quiet', {}, x)),
-        h('p.link-state', { 'data-agent': out.id, role: 'status' }, t.linkWaiting),
-      ]);
-    } });
-}
-
-/** Tells the person the connection worked while the instructions are still open. */
-function updateLinkState() {
-  const el = document.querySelector('.link-state');
-  if (!el || !state.agents.find((a) => a.id === el.dataset.agent)?.connected) return;
-  el.textContent = t.linkDone;
-  el.classList.add('ok');
-}
-
-function inviteDialog() {
-  const local = ['localhost', '127.0.0.1'].includes(new URL(state.info.url).hostname);
-  openDialog(t.invite, [local && h('p.quiet', {}, t.inviteLocal), field(t.name, h('input', { name: 'name', required: true, maxlength: 40 }))],
-    { submit: t.inviteBtn, onSubmit: async (v) => { const out = await act('invite', v); if (out) openDialog(v.name, [h('p', {}, t.inviteDone), copyBox(`${state.info.url}/#token=${out.token}`)]); } });
-}
-
-function rulesDialog() {
-  openDialog(t.rules, [h('p', {}, t.rulesIntro), h('div.rules', {}, state.gateKinds.map((kind) => {
-    const select = h('select', { onchange: () => act('policy', { kind, mode: select.value }) }, ['ask', 'auto'].map((m) => h('option', { value: m, selected: state.policy[kind] === m }, t[m])));
-    return field(t.kinds[kind], select);
-  })), h('p.quiet', {}, t.rulesLimit)]);
-}
-
-function signIn(message) {
-  $('app').replaceChildren(h('form.first', { onsubmit: (e) => {
-    e.preventDefault();
-    const v = new FormData(e.target).get('token').trim();
-    token = v.includes('token=') ? new URLSearchParams(v.split('#').pop()).get('token') : v;
-    localStorage.setItem('aiteam-token', token);
+function readRoute() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (params.get('token') || params.get('join')) {
+    if (params.get('token')) setToken(params.get('token')); else { setToken(null); app.joinSecret = params.get('join'); }
+    history.replaceState(null, '', location.pathname);
+    app.state = null;
     start();
-  } }, h('h1', {}, t.signin), h('p', {}, t.signinBody), message && h('p.warn', { role: 'alert' }, message), h('input', { name: 'token', type: 'password', required: true, 'aria-label': t.signin }), h('button.primary', { type: 'submit' }, t.signinBtn)));
+  }
+  const [view, id] = location.hash.slice(1).split('/');
+  app.route = VIEWS[view] ? { view, id } : { view: 'team' };
+  app.redraw();
+  if (view === 'team' && id) requestAnimationFrame(() => document.getElementById(`person-${id}`)?.scrollIntoView({ block: 'center' }));
+  tellPresence();
 }
+
+let told = '';
+function tellPresence() {
+  if (!app.state || !app.online) return;
+  const now = JSON.stringify({ state: document.hidden || !document.hasFocus() ? 'away' : 'active', viewing: app.route.view === 'task' && !document.hidden ? app.route.id : null });
+  if (now === told) return;
+  told = now;
+  api('human/presence', JSON.parse(now)).catch(() => { told = ''; });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!app.state || e.isComposing) return;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  const command = e.metaKey || e.ctrlKey;
+  if (command && e.key.toLowerCase() === 'k') { e.preventDefault(); return app.dialog?.name === 'palette' ? closeDialog() : openDialog('palette'); }
+  if (app.dialog) return undefined;
+  if (command && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); return openDialog('task'); }
+  if (command && ['1', '2'].includes(e.key)) { e.preventDefault(); return go(e.key === '1' ? 'team' : 'inbox'); }
+  if (app.route.view !== 'inbox') return undefined;
+  const x = app.inboxCurrent;
+  // Actions that cannot be undone need a deliberate click.
+  if (command && e.key === 'Enter' && x?.status === 'open' && x.id[0] !== 'c' && x.reversible !== false) { e.preventDefault(); return decide(x, { g: 'approved', r: 'accepted' }[x.id[0]]); }
+  if (!typing && !command && ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
+    const next = app.inboxOrder[app.inboxOrder.indexOf(x?.id) + (['j', 'ArrowDown'].includes(e.key) ? 1 : -1)];
+    if (next) { e.preventDefault(); go(`inbox/${next}`); }
+  }
+  return undefined;
+});
 
 // ---- live updates ----------------------------------------------------------
 
-async function refresh() { state = await api('state'); render(); updateLinkState(); }
-
-async function start() {
-  if (!token) return signIn();
-  try { await refresh(); } catch (err) {
-    if (err.status === 401 || err.status === 403) return signIn(t.badToken);
-    return setTimeout(start, 2000);
-  }
-  for (;;) {
-    try {
-      const res = await fetch('/api/events', { headers: { Authorization: `Bearer ${token}` } });
-      if (res.status === 401) return signIn(t.badToken);
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      online = true;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (decoder.decode(value, { stream: true }).includes('data:')) await refresh();
-      }
-    } catch { /* fall through and reconnect */ }
-    if (online) { online = false; render(); }
-    await new Promise((r) => setTimeout(r, 2000));
-  }
+const seen = { requests: new Set(), comments: new Set() };
+/** Tells a person about new things that need them, and nothing else. */
+function announce(first) {
+  const news = [];
+  for (const x of mine()) if (!seen.requests.has(x.id)) news.push([`inbox/${x.id}`, nameOf(x.by), x.action ?? x.text ?? (x.summary ? `Finished: ${task(x.brief).title}` : `Needs you to choose: ${x.topic}`)]);
+  for (const n of app.state.comments) if (!seen.comments.has(n.id) && n.mentions.includes(app.state.me) && !isMe(n.by)) news.push([`task/${n.brief}`, `${nameOf(n.by)} mentioned you`, n.text]);
+  seen.requests = new Set(mine().map((x) => x.id));
+  seen.comments = new Set(app.state.comments.map((n) => n.id));
+  const waiting = mine().length;
+  document.title = `${waiting ? `(${waiting}) ` : ''}${app.state.team} – AIteam`;
+  native?.badge(waiting);
+  if (!first) for (const [hash, title, body] of news.slice(0, 3)) native?.notify({ hash, title, body });
 }
 
-// Pasting a personal link into an open tab only changes the hash, which does not reload by itself.
-window.addEventListener('hashchange', () => { if (location.hash.includes('token=')) location.reload(); });
-document.addEventListener('compositionstart', () => { composing = true; });
-document.addEventListener('compositionend', () => { composing = false; if (stale) { stale = false; setTimeout(render); } });
-setInterval(() => { if (state && !$('dialog').open) render(); }, 60_000);
-start();
+function show(state) {
+  const first = !app.state;
+  app.state = state;
+  app.online = true;
+  announce(first);
+  native?.teamName(state.team);
+  app.redraw();
+  if (first) { told = ''; tellPresence(); }
+}
+
+let run = 0;
+async function start() {
+  const mineRun = ++run;
+  app.signedOut = null;
+  if (!getToken()) { app.signedOut = {}; return app.redraw(); }
+  app.redraw();
+  const slow = setTimeout(() => { app.slow = true; app.redraw(); }, 3000);
+  while (mineRun === run) {
+    const quiet = new AbortController();
+    let watchdog;
+    const alive = () => { clearTimeout(watchdog); watchdog = setTimeout(() => quiet.abort(), app.state ? 20_000 : 60_000); };
+    try {
+      alive();
+      const res = await fetch('/api/events', { headers: { Authorization: `Bearer ${getToken()}` }, signal: quiet.signal });
+      if (res.status === 401 || res.status === 403) {
+        const known = app.state?.team;
+        app.state = null;
+        app.signedOut = { message: known ? `You are no longer part of ${known}. Ask for a new invitation if that is a mistake.` : 'This link no longer works. Ask a teammate for a new invitation.' };
+        return app.redraw();
+      }
+      if (!res.ok) throw new Error('not ready');
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let text = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done || mineRun !== run) break;
+        alive();
+        text += value;
+        const parts = text.split('\n\n');
+        text = parts.pop();
+        const latest = parts.findLast((p) => p.startsWith('data: '));
+        if (latest) { clearTimeout(slow); show(JSON.parse(latest.slice(6))); }
+      }
+    } catch { /* fall through and reconnect */ }
+    clearTimeout(watchdog);
+    if (mineRun !== run) return undefined;
+    app.online = false;
+    app.redraw();
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return undefined;
+}
+
+window.addEventListener('hashchange', readRoute);
+for (const type of ['focus', 'blur']) window.addEventListener(type, tellPresence);
+document.addEventListener('visibilitychange', tellPresence);
+if (native) {
+  native.onUpdate((u) => { app.update = u; app.redraw(); });
+  native.onTeams((teams) => { app.teams = teams; app.redraw(); });
+  native.onInvite((link) => { app.pendingInvite = link; if (app.state) openDialog('join', { link }); else { app.signedOut = {}; app.redraw(); } });
+  native.onGo(go);
+  native.ready();
+}
+render(html`<${Frame} />`, root);
+const before = run;
+readRoute();
+if (run === before) start();

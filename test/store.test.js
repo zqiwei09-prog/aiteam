@@ -140,3 +140,103 @@ test('revoked agents lose access', () => {
   s.revokeAgent(human, { id });
   assert.equal(s.authenticate(token), null);
 });
+
+test('one invitation lets the whole team in, until it expires or is reset', () => {
+  let now = 1000;
+  const { s, human } = setup({ now: () => now });
+  const { secret } = s.currentInvite(human);
+  assert.equal(s.currentInvite(human).secret, secret);
+  const maya = s.join({ secret, name: 'Maya' });
+  assert.equal(s.authenticate(maya.token).kind, 'member');
+  assert.throws(() => s.join({ secret, name: 'maya' }), /already on this team/);
+  assert.throws(() => s.join({ secret: 'x', name: 'Eve' }), /expired or was reset/);
+  assert.throws(() => s.resetInvite(maya.id), /Only Lin/);
+  s.resetInvite(human);
+  assert.throws(() => s.join({ secret, name: 'Jun' }), /expired or was reset/);
+  const later = s.currentInvite(human).secret;
+  now += 8 * 86_400_000;
+  assert.throws(() => s.join({ secret: later, name: 'Jun' }), /expired or was reset/);
+  assert.ok(!JSON.stringify(s.snapshot()).includes(later), 'the secret is never part of the shared view');
+});
+
+test('removing someone ends their access and their agents\'; only the host can, but anyone can leave', () => {
+  const { s, human } = setup();
+  const maya = s.addMember('Maya'), jun = s.addMember('Jun');
+  const kimi = s.addAgent(maya.id, { name: 'Kimi', client: 'Kimi CLI' });
+  s.gate(kimi.id, { kind: 'deploy', action: 'Deploy', because: 'Ready', reversible: true });
+  assert.throws(() => s.removeMember(jun.id, { id: maya.id }), /Only Lin/);
+  assert.throws(() => s.revokeAgent(jun.id, { id: kimi.id }), /Only Lin/);
+  assert.throws(() => s.removeMember(human, { id: human }), /cannot be removed/);
+  s.removeMember(maya.id, { id: maya.id });
+  assert.equal(s.authenticate(maya.token), null);
+  assert.equal(s.authenticate(kimi.token), null);
+  assert.equal(s.gates.get('g1').status, 'withdrawn');
+  assert.equal(s.snapshot().names[maya.id], 'Maya', 'history keeps the name');
+});
+
+test('requests go to the right person and can be handed over', () => {
+  const { s, human, a } = setup();
+  const maya = s.addMember('Maya').id;
+  const kimi = s.addAgent(maya, { name: 'Kimi', client: 'Kimi CLI' }).id;
+  s.gate(kimi, { kind: 'deploy', action: 'Deploy', because: 'Ready', reversible: true });
+  s.ask(kimi, { question: 'Yearly?', to: 'human' });
+  const who = () => { const v = s.snapshot(); return [v.gates[0].for, v.questions[0].for]; };
+  assert.deepEqual(who(), [maya, human], 'its owner approves, the task lead answers');
+  s.route(human, { id: 'q1', to: maya });
+  assert.deepEqual(who(), [maya, maya]);
+  s.changeBrief(human, { id: 'b1', lead: maya });
+  s.removeMember(human, { id: maya });
+  assert.equal(s.responsible({ id: 'x', brief: 'b1' }), human, 'falls back to the host');
+  assert.throws(() => s.route(human, { id: 'g1', to: human }), /already dealt with/);
+  assert.equal(s.agents.get(a).revoked, undefined);
+});
+
+test('agent states show who is waiting for whom', () => {
+  let now = 1_000_000;
+  const { s, human, a, b } = setup({ now: () => now });
+  const state = (id) => { const { state: x, on } = s.agentState(s.agents.get(id)); return on ? `${x} ${s.nameOf(on)}` : x; };
+  assert.equal(state(a), 'new');
+  s.markConnected(a); s.markConnected(b);
+  assert.equal(state(a), 'idle');
+  s.checkin(a, { doing: 'billing' });
+  assert.equal(state(a), 'working');
+  now += 16 * 60_000;
+  assert.equal(state(a), 'quiet');
+  s.heard(a);
+  assert.equal(state(a), 'working');
+  s.ask(a, { question: 'Which URL?', to: 'Codex' });
+  assert.equal(state(a), 'waiting Codex');
+  s.answer(b, { question: 'q1', answer: 'not sure', sure: false });
+  assert.equal(state(a), 'waiting Lin');
+  s.answer(human, { question: 'q1', answer: '/welcome' });
+  assert.equal(state(a), 'working');
+});
+
+test('work items and messages reach the agents they concern', () => {
+  const { s, human, a, b } = setup();
+  const maya = s.addMember('Maya').id;
+  s.changeBrief(human, { id: 'b1', agents: [a] });
+  s.addItem(human, { brief: 'b1', text: 'Upgrade page', owner: a });
+  s.comment(maya, { brief: 'b1', text: 'Keep it short' });
+  s.comment(maya, { brief: 'b1', text: '@codex please check the API' });
+  const first = s.sync(a);
+  assert.deepEqual(first.inbox.your_items.map((i) => i.text), ['Upgrade page']);
+  assert.deepEqual(first.inbox.messages.map((m) => m.text), ['Keep it short'], 'messages to someone else stay out');
+  assert.equal(s.sync(a).inbox.messages.length, 0, 'messages are shown once');
+  assert.deepEqual(s.sync(b).inbox.messages.map((m) => [m.from, m.mentions_you]), [['Maya (human)', true]]);
+  s.changeItem(b, { id: 'i1', status: 'done' });
+  assert.equal(s.sync(a).inbox.your_items.length, 0);
+  assert.throws(() => s.changeItem(a, { id: 'i1', status: 'nope' }), /must be one of/);
+});
+
+test('logs written by version 0.1.0 still open', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-')), 'events.jsonl');
+  const old = [['member.added', 'm1', { id: 'm1', name: 'Lin', tokenHash: 'x' }], ['agent.added', 'm1', { id: 'a1', name: 'Codex', client: 'Codex', owner: 'm1', tokenHash: 'y' }],
+    ['brief.created', 'm1', { id: 'b1', title: 'T', goal: 'G', done_when: 'D', constraints: '' }], ['agent.connected', 'a1', {}],
+    ['gate.requested', 'a1', { id: 'g1', brief: 'b1', kind: 'deploy', reversible: true, auto: false, action: 'Deploy', because: 'Ready' }]];
+  fs.writeFileSync(file, old.map(([type, by, data], i) => JSON.stringify({ seq: i + 1, at: 1, type, by, data })).join('\n') + '\n');
+  const v = new Store({ file }).snapshot();
+  assert.equal(v.team, 'Lin\'s team');
+  assert.equal(v.briefs[0].lead, 'm1');
+  assert.equal(v.gates[0].for, 'm1');
+});
