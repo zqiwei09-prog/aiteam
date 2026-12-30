@@ -20,6 +20,7 @@ const HUMAN = {
   review: (s, me, b) => s.review(me, b),
   policy: (s, me, b) => s.setPolicy(me, b),
   edit: (s, me, b) => s.changeBrief(me, b),
+  finish: (s, me, b) => s.finish(me, b),
   item: (s, me, b) => s.addItem(me, b),
   'item-change': (s, me, b) => s.changeItem(me, b),
   'item-remove': (s, me, b) => s.removeItem(me, b),

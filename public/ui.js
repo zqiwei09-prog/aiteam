@@ -6,7 +6,7 @@ export { html, useState, useEffect, useRef };
 export const native = window.aiteam ?? null; // present only inside the Mac app
 
 /** Everything the screens read. `state` comes from the team's server; the rest belongs to this window. */
-export const app = { state: null, online: true, route: { view: 'team' }, dialog: null, toast: null, update: null, teams: [], sessions: [], redraw() {} };
+export const app = { state: null, online: true, route: { view: 'team' }, dialog: null, toast: null, update: null, teams: [], agents: null, chats: [], jobs: {}, groups: [], skew: 0, redraw() {} };
 
 let token = localStorage.getItem('aiteam-token');
 export const getToken = () => token;
@@ -45,7 +45,9 @@ export const closeDialog = () => { app.dialog = null; app.redraw(); };
 // ---- looking things up -----------------------------------------------------
 
 export const isAgent = (id) => /^a\d+$/.test(id ?? '');
-export const nameOf = (id) => app.state.names[id] ?? 'AIteam';
+export const fullName = (id) => app.state.names[id] ?? 'AIteam';
+/** Your own agents go by their short name; everyone else's say whose they are. */
+export const nameOf = (id) => (isAgent(id) && agent(id)?.owner === app.state.me ? fullName(id).replace(/^\S+’s /, '') : fullName(id));
 export const isMe = (id) => id === app.state.me;
 export const you = (id) => (isMe(id) ? 'you' : nameOf(id));
 export const You = (id) => (isMe(id) ? 'You' : nameOf(id));
@@ -54,17 +56,20 @@ export const agent = (id) => app.state.agents.find((a) => a.id === id);
 export const task = (id) => app.state.briefs.find((b) => b.id === id);
 export const decision = (id) => app.state.decisions.find((d) => d.id === id);
 export const REQUESTS = { g: 'gates', q: 'questions', c: 'conflicts', r: 'deliveries' };
-export const request = (id) => app.state[REQUESTS[id?.[0]]]?.find((x) => x.id === id);
-/** Agents that run on this Mac, for the team on screen. */
-export const sessionsOf = (id) => app.sessions.filter((s) => s.kind !== 'install' && s.team === app.teams.find((t) => t.active)?.id && (!id || s.task === id));
-export const SESSION_STATE = { working: 'Working', waiting: 'Your turn', ended: 'Stopped' };
+export const request = (id) => (id?.startsWith('p:') ? asks().find((x) => x.id === id) : app.state[REQUESTS[id?.[0]]]?.find((x) => x.id === id));
+/** What agents on this Mac want permission for. Only this window knows about it, and only this window can answer. */
+export const asks = () => chatsOf().flatMap((c) => c.items.filter((i) => i.type === 'ask' && !i.answer).map((i) => ({ id: `p:${c.id}:${i.id}`, at: i.at + app.skew, by: c.agent, for: app.state.me, brief: c.task, status: 'open', title: i.title, chat: c, item: i })));
+/** The agents on this Mac that take part in a task, for the team on screen. */
+export const chatsOf = (id) => app.chats.filter((c) => c.team === app.teams.find((t) => t.active)?.id && (!id || c.task === id));
+export const CHAT_STATE = { starting: 'Getting ready', working: 'Working', asking: 'Needs your OK', signin: 'Needs setting up', idle: 'Ready' };
+export const toolOf = (id) => app.agents?.find((a) => a.id === id);
 export const tasksOpen = () => app.state.briefs.filter((b) => b.status !== 'done');
 
 /** Everything waiting for a person, oldest first. */
 export function requests() {
   const s = app.state;
   const open = (list, test = () => true) => list.filter((x) => x.status === 'open' && test(x));
-  return [...open(s.gates), ...open(s.questions, (q) => q.reachedHuman), ...open(s.conflicts, (c) => c.reachedHuman), ...open(s.deliveries)].sort((a, b) => a.at - b.at);
+  return [...open(s.gates), ...open(s.questions, (q) => q.reachedHuman), ...open(s.conflicts, (c) => c.reachedHuman), ...open(s.deliveries), ...asks()].sort((a, b) => a.at - b.at);
 }
 export const mine = () => requests().filter((x) => isMe(x.for));
 

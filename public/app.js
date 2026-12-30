@@ -1,12 +1,11 @@
 // Starts the window: signing in, live updates, navigation and the frame around every screen.
 import { render } from './vendor.js';
-import { html, useState, useEffect, native, app, api, getToken, setToken, go, openDialog, closeDialog, isMe, nameOf, member, task, mine, tasksOpen, sessionsOf, SESSION_STATE,
+import { html, useState, useEffect, native, app, api, getToken, setToken, go, openDialog, closeDialog, isMe, nameOf, member, task, mine, tasksOpen, chatsOf,
   Icon, Avatar, Button, IconButton, Keys, Field, Menu, MenuItem, Guard } from './ui.js';
 import { TeamView, InboxView, TaskView, SettingsView, decide } from './views.js';
 import { Dialog, JoinForm } from './dialogs.js';
-import { receiveOutput, syncTerminals } from './sessions.js';
+import { NewView } from './chat.js';
 
-const Fragment = ({ children }) => children;
 const root = document.getElementById('app');
 if (native) document.documentElement.classList.add('native');
 
@@ -38,14 +37,18 @@ function Sidebar() {
   const done = s.briefs.filter((b) => b.status === 'done').reverse();
   const me = member(s.me);
   const link = (hash, icon, label, badge) => html`<a class="nav" href="#${hash}" aria-current=${view === hash ? 'page' : undefined}><${Icon} name=${icon} size=${18} /><span>${label}</span>${badge > 0 && html`<b class="badge" aria-label="${badge} waiting for you">${badge}</b>`}</a>`;
-  const agents = (b) => sessionsOf(b.id).map((x) => html`<a class="nav nested" key=${x.id} href="#task/${b.id}/${x.id}" aria-current=${app.route.sub === x.id ? 'page' : undefined}><i class="lamp ${x.state}" /><span>${x.name}</span>${x.state === 'waiting' && html`<small>${SESSION_STATE.waiting}</small>`}</a>`);
-  const row = (b) => html`<${Fragment} key=${b.id}><a class="nav" href="#task/${b.id}" aria-current=${view === 'task' && id === b.id && !app.route.sub ? 'page' : undefined}><${Progress} b=${b} /><span>${b.title}</span>${b.status === 'review' && html`<small>Review</small>`}</a>${agents(b)}<//>`;
+  const row = (b) => {
+    const chats = chatsOf(b.id);
+    const lamp = chats.some((c) => ['asking', 'signin'].includes(c.state)) ? 'waiting' : chats.some((c) => ['starting', 'working'].includes(c.state)) ? 'working' : null;
+    return html`<a class="nav" key=${b.id} href="#task/${b.id}" aria-current=${view === 'task' && id === b.id ? 'page' : undefined}>${lamp ? html`<i class="lamp ${lamp}" />` : html`<${Progress} b=${b} />`}<span>${b.title}</span>${lamp === 'waiting' ? html`<small>Needs you</small>` : b.status === 'review' && html`<small>Review</small>`}</a>`;
+  };
   return html`<nav class="sidebar" aria-label="Main">
     <div class="side-top"><${TeamMenu} /></div>
+    <a class="new-task" href="#new" aria-current=${view === 'new' ? 'page' : undefined}><${Icon} name="square-pen" size=${17} /><span>New task</span><${Keys}>⌘N<//></a>
     <button type="button" class="jump" onClick=${() => openDialog('palette')}><${Icon} name="search" /><span>Go to…</span><${Keys}>⌘K<//></button>
     ${link('team', 'users', 'Team')}${link('inbox', 'inbox', 'Inbox', forMe)}
     <div class="side-scroll">
-      <h2>Tasks<${IconButton} icon="plus" label="New task (⌘N)" onClick=${() => openDialog('task')} /></h2>
+      <h2>Tasks</h2>
       ${tasksOpen().map(row)}${!tasksOpen().length && html`<p>No open tasks.</p>`}
       ${done.length > 0 && html`<button type="button" class="nav more" aria-expanded=${showDone} onClick=${() => setShowDone(!showDone)}><${Icon} name="chevron-down" /><span>Done</span><small>${done.length}</small></button>${showDone && done.map(row)}`}
       <h2>People<${IconButton} icon="user-plus" label="Invite people" onClick=${() => openDialog('invite')} /></h2>
@@ -76,7 +79,7 @@ function Welcome({ message }) {
         : html`<div class="choice two"><button type="button" onClick=${() => setSide('create')}><${Icon} name="plus" size=${22} /><b>Start a team</b><span>You are the first one here.</span></button><button type="button" onClick=${() => setSide('join')}><${Icon} name="link" size=${22} /><b>Join a team</b><span>A teammate sent you an invitation.</span></button></div><p><button type="button" class="text-button" onClick=${() => native.openDemo()}>Watch the demo first</button></p>`}</main>`;
 }
 
-const VIEWS = { team: TeamView, inbox: InboxView, task: TaskView, settings: SettingsView };
+const VIEWS = { new: NewView, team: TeamView, inbox: InboxView, task: TaskView, settings: SettingsView };
 
 function Frame() {
   const [, redraw] = useState(0);
@@ -102,8 +105,8 @@ function readRoute() {
     app.state = null;
     start();
   }
-  const [view, id, sub] = location.hash.slice(1).split('/');
-  app.route = VIEWS[view] ? { view, id, sub } : { view: 'team' };
+  const [view, id] = location.hash.slice(1).split('/');
+  app.route = VIEWS[view] ? { view, id } : { view: 'new' };
   app.redraw();
   if (view === 'team' && id) requestAnimationFrame(() => document.getElementById(`person-${id}`)?.scrollIntoView({ block: 'center' }));
   tellPresence();
@@ -124,12 +127,12 @@ document.addEventListener('keydown', (e) => {
   const command = e.metaKey || e.ctrlKey;
   if (command && e.key.toLowerCase() === 'k') { e.preventDefault(); return app.dialog?.name === 'palette' ? closeDialog() : openDialog('palette'); }
   if (app.dialog) return undefined;
-  if (command && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); return openDialog('task'); }
+  if (command && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); return go('new'); }
   if (command && ['1', '2'].includes(e.key)) { e.preventDefault(); return go(e.key === '1' ? 'team' : 'inbox'); }
   if (app.route.view !== 'inbox') return undefined;
   const x = app.inboxCurrent;
   // Actions that cannot be undone need a deliberate click.
-  if (command && e.key === 'Enter' && x?.status === 'open' && x.id[0] !== 'c' && x.reversible !== false) { e.preventDefault(); return decide(x, { g: 'approved', r: 'accepted' }[x.id[0]]); }
+  if (command && e.key === 'Enter' && x?.status === 'open' && !['c', 'p'].includes(x.id[0]) && x.reversible !== false) { e.preventDefault(); return decide(x, { g: 'approved', r: 'accepted' }[x.id[0]]); }
   if (!typing && !command && ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
     const next = app.inboxOrder[app.inboxOrder.indexOf(x?.id) + (['j', 'ArrowDown'].includes(e.key) ? 1 : -1)];
     if (next) { e.preventDefault(); go(`inbox/${next}`); }
@@ -139,23 +142,29 @@ document.addEventListener('keydown', (e) => {
 
 // ---- live updates ----------------------------------------------------------
 
+function badge() {
+  if (!app.state) return;
+  const waiting = mine().length;
+  document.title = `${waiting ? `(${waiting}) ` : ''}${app.state.team} – AIteam`;
+  native?.badge(waiting);
+}
+
 const seen = { requests: new Set(), comments: new Set() };
 /** Tells a person about new things that need them, and nothing else. */
 function announce(first) {
   const news = [];
-  for (const x of mine()) if (!seen.requests.has(x.id)) news.push([`inbox/${x.id}`, nameOf(x.by), x.action ?? x.text ?? (x.summary ? `Finished: ${task(x.brief).title}` : `Needs you to choose: ${x.topic}`)]);
+  for (const x of mine()) if (x.id[0] !== 'p' && !seen.requests.has(x.id)) news.push([`inbox/${x.id}`, nameOf(x.by), x.action ?? x.text ?? (x.summary ? `Finished: ${task(x.brief).title}` : `Needs you to choose: ${x.topic}`)]);
   for (const n of app.state.comments) if (!seen.comments.has(n.id) && n.mentions.includes(app.state.me) && !isMe(n.by)) news.push([`task/${n.brief}`, `${nameOf(n.by)} mentioned you`, n.text]);
   seen.requests = new Set(mine().map((x) => x.id));
   seen.comments = new Set(app.state.comments.map((n) => n.id));
-  const waiting = mine().length;
-  document.title = `${waiting ? `(${waiting}) ` : ''}${app.state.team} – AIteam`;
-  native?.badge(waiting);
+  badge();
   if (!first) for (const [hash, title, body] of news.slice(0, 3)) native?.notify({ hash, title, body });
 }
 
 function show(state) {
   const first = !app.state;
   app.state = state;
+  app.skew = state.now - Date.now();
   app.online = true;
   announce(first);
   native?.teamName(state.team);
@@ -214,14 +223,32 @@ if (native) {
   native.onTeams((teams) => { app.teams = teams; app.redraw(); });
   native.onInvite((link) => { app.pendingInvite = link; if (app.state) openDialog('join', { link }); else { app.signedOut = {}; app.redraw(); } });
   native.onGo(go);
-  native.onSessions((list) => { app.sessions = list; syncTerminals(list); app.redraw(); });
-  native.onOutput(receiveOutput);
-  native.onInstalled((tool) => app.onInstalled?.(tool));
-  native.onTurn((id) => {
-    const s = app.sessions.find((x) => x.id === id);
-    if (s && !(document.hasFocus() && app.route.sub === id)) native.notify({ hash: `task/${s.task}/${id}`, title: `${s.name} is waiting for you`, body: task(s.task)?.title ?? '' });
+  const look = async () => { app.agents = await native.agents(); app.redraw(); };
+  native.onChats((list) => { app.chats = list; app.redraw(); });
+  native.onChat((chat) => { app.chats = app.chats.some((c) => c.id === chat.id) ? app.chats.map((c) => (c.id === chat.id ? chat : c)) : [...app.chats, chat]; badge(); app.redraw(); });
+  native.onScreen((detail) => window.dispatchEvent(new CustomEvent('setup-screen', { detail })));
+  native.onJob(async (job) => {
+    if (!job) return;
+    app.jobs[job.tool] = job;
+    app.redraw();
+    if (job.state !== 'done') return;
+    await look();
+    // One click is enough: after installing, the sign-in follows by itself.
+    const a = app.agents.find((x) => x.id === job.tool);
+    delete app.jobs[job.tool];
+    if (job.kind === 'install' && app.wanted === job.tool) { if (a.needs === 'signin') native.signInAgent(a.id); else native.retrySetup(a.id); }
+    if (job.kind === 'signin') { app.wanted = null; toast(`${a.name} is ready`); }
+    app.redraw();
   });
-  native.ready();
+  const tell = (id, what, body) => {
+    const c = app.chats.find((x) => x.id === id);
+    if (c && !(document.hasFocus() && app.route.id === c.task)) native.notify({ hash: `task/${c.task}`, title: `${nameOf(c.agent)} ${what}`, body: body || task(c.task)?.title || '' });
+  };
+  native.onNeeds((id) => tell(id, 'needs you', ''));
+  native.onFinished(({ id, text }) => tell(id, 'answered', text.replace(/[#*`|]/g, '').slice(0, 160)));
+  native.groups().then((g) => { app.groups = g; app.redraw(); });
+  look();
+  window.addEventListener('focus', () => { if (app.agents?.some((a) => a.needs)) look(); }); // the person may have set one up elsewhere
 }
 render(html`<${Frame} />`, root);
 const before = run;

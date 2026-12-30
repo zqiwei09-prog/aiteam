@@ -63,7 +63,7 @@ export const TOOLS = [
 ];
 
 /** Answers one JSON-RPC message, or returns null when none is due. Shared by both transports. */
-export async function handleRpc(msg, call) {
+export async function handleRpc(msg, call, tools = TOOLS) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } };
   const { id, method, params } = msg;
   if (id === undefined || !method) return null; // notifications and stray responses
@@ -71,33 +71,16 @@ export async function handleRpc(msg, call) {
   switch (method) {
     case 'initialize': return reply({ result: {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'aiteam', version: '0.1.0' }, instructions: INSTRUCTIONS } });
+      capabilities: { tools: {} }, serverInfo: { name: 'aiteam', version: '0.4.0' }, ...(tools === TOOLS && { instructions: INSTRUCTIONS }) } });
     case 'ping': return reply({ result: {} });
-    case 'tools/list': return reply({ result: { tools: TOOLS } });
+    case 'tools/list': return reply({ result: { tools } });
     case 'tools/call': {
-      if (!TOOLS.some((t) => t.name === params?.name)) return reply({ error: { code: -32602, message: `Unknown tool: ${params?.name}` } });
+      if (!tools.some((t) => t.name === params?.name)) return reply({ error: { code: -32602, message: `Unknown tool: ${params?.name}` } });
       const { ok, body } = await call(params.name, params.arguments ?? {});
       return reply({ result: { isError: !ok, content: [{ type: 'text', text: ok ? JSON.stringify(body, null, 1) : body.error }] } });
     }
     default: return reply({ error: { code: -32601, message: `Method not found: ${method}` } });
   }
-}
-
-/** For tools without MCP: every function as a shell command, such as `aiteam checkin '{"doing":"…"}'`. */
-export async function runCommand(name, input, { url, token, print = console.log }) {
-  const known = TOOLS.find((t) => t.name === name);
-  if (!known) {
-    const line = (t) => `aiteam ${t.name} '${JSON.stringify(Object.fromEntries(Object.entries(t.inputSchema.properties).map(([k, v]) => [k, v.enum ? v.enum.join('|') : v.type === 'array' ? [] : v.type === 'boolean' ? true : `${t.inputSchema.required.includes(k) ? '' : 'optional: '}${v.description}`])))}'\n    ${t.description}`;
-    print(`${INSTRUCTIONS}\n\nRun a function like this. The part in quotes is JSON; leave out what you do not need.\n\n${TOOLS.map(line).join('\n\n')}`);
-    return name === 'help' ? 0 : 1;
-  }
-  let args;
-  try { args = input ? JSON.parse(input) : {}; } catch { print('The part after the function name must be valid JSON in single quotes. Run `aiteam help` for examples.'); return 1; }
-  const res = await fetch(new URL(`/api/agent/${name}`, url), { method: 'POST', body: JSON.stringify(args), headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(55_000) }).catch(() => null);
-  if (!res) { print('Cannot reach AIteam. Carry on, but do not take any action that needs approval.'); return 1; }
-  const out = await res.json();
-  print(res.ok ? JSON.stringify(out, null, 1) : out.error);
-  return res.ok ? 0 : 1;
 }
 
 /** For tools that can only start a local command: JSON-RPC over stdio, forwarded to the server. */

@@ -240,3 +240,19 @@ test('logs written by version 0.1.0 still open', () => {
   assert.equal(v.briefs[0].lead, 'm1');
   assert.equal(v.gates[0].for, 'm1');
 });
+
+test('an agent that was added but never used makes room for a new one of the same name', () => {
+  let now = 1_000_000;
+  const s = new Store({ now: () => now });
+  const me = s.addMember('Lin').id;
+  const old = s.addAgent(me, { name: 'Lin’s Claude', client: 'Claude Code' });
+  assert.throws(() => s.addAgent(me, { name: 'Lin’s Claude', client: 'x', reuse: true }), /already used/, 'it may still be about to connect');
+  now += 2 * 3600_000;
+  const next = s.addAgent(me, { name: 'Lin’s Claude', client: 'Claude Code', reuse: true });
+  assert.equal(next.id, old.id);
+  assert.equal(s.authenticate(old.token), null);
+  assert.deepEqual(s.authenticate(next.token), { kind: 'agent', id: old.id });
+  s.markConnected(next.id);
+  now += 2 * 3600_000;
+  assert.throws(() => s.addAgent(me, { name: 'Lin’s Claude', client: 'x', reuse: true }), /already used/);
+});

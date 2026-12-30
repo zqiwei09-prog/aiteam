@@ -12,7 +12,9 @@ import { createGateway, joinTeam, openToTeam, parseInvite, remoteLink } from '..
 import { runDemo } from '../src/demo.js';
 import { lanAddress, parseTeamLink } from './links.js';
 import { RELEASES, Updater } from './updater.js';
-import { Sessions } from './sessions.js';
+import { AGENTS } from './agents.js';
+import { Chats } from './chats.js';
+import { Setup } from './setup.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const HELP_URL = 'https://github.com/zqiwei09-prog/aiteam';
@@ -26,8 +28,8 @@ const keyFile = path.join(dataDir, 'owner-token');
 const networkKeyFile = path.join(dataDir, 'network-key');
 
 // `teams` are the ones hosted elsewhere. `active` is "own", the key of one of them, or null before the first choice.
-let settings = { port: null, share: false, remote: false, teams: [], active: null, autoUpdate: true, keepAwake: false, folders: {}, sessions: [], identities: {} };
-let store, server, net, win, tray, demoWin, updater, sessions, blocker = null;
+let settings = { port: null, share: false, remote: false, teams: [], active: null, autoUpdate: true, keepAwake: false, folders: {}, chats: [], identities: {}, groups: [], careful: false };
+let store, server, net, win, tray, demoWin, updater, setup, chats, blocker = null;
 let waiting = 0, quitting = false, pageReady = false, pendingInvite = null;
 const gateways = new Map();
 const info = { app: true, demo: false, version: app.getVersion() };
@@ -176,51 +178,87 @@ const ACTIONS = {
   installUpdate() { if (updater.install({ reopen: true })) app.quit(); },
   openDownloads: () => shell.openExternal(`${RELEASES}/latest`),
 
-  // Agents that run on this Mac. The page can only name a tool AIteam knows and a folder the person picked in a Mac dialog.
-  tools: () => sessions.tools(),
-  sessions: () => sessions.list(),
-  folders: async (task) => {
-    const { [settings.active]: mine = {} } = settings.folders;
-    const recent = [mine[task], ...Object.values(mine), ...Object.values(settings.folders).flatMap((x) => Object.values(x))].filter(Boolean);
-    return (await Promise.all([...new Set(recent)].slice(0, 6).map((p) => sessions.folder(p)))).filter(Boolean);
+  // Agents on this Mac. The page can only name an agent AIteam knows, and files and folders the person picked or dropped.
+  agents: () => setup.list(),
+  installAgent: (id) => setup.install(id),
+  signInAgent: (id) => setup.signIn(id),
+  cancelSetup: (id) => setup.cancel(id),
+  setupScreen: (id) => setup.screen(id),
+  setupCode: ({ id, code }) => setup.type(id, `${String(code).trim()}\r`),
+  retrySetup: (id) => chats.signedIn(id),
+
+  chats: () => chats.list(),
+  async startWork({ task, title, owner, members, text, files, relay }) {
+    const added = await take(task, title, files);
+    const to = await chats.join({ task: String(task), title: String(title), owner: String(owner), members: members.map((m) => ({ tool: String(m.tool), role: m.role ? String(m.role).slice(0, 500) : undefined })), careful: settings.careful });
+    chats.say({ task: String(task), to, text: String(text), files: added, relay: Boolean(relay), owner: String(owner), title: String(title) });
+    return to;
   },
-  async pickFolder() {
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Choose the folder to work in', buttonLabel: 'Work Here', properties: ['openDirectory', 'createDirectory'] });
+  async say({ task, to, text, files, relay, owner, title }) {
+    const added = await take(task, title, files);
+    chats.say({ task: String(task), to: to.map(String), text: String(text), files: added, relay: Boolean(relay), owner: String(owner), title: String(title) });
+    return added.map((f) => path.basename(f));
+  },
+  answerAsk: ({ chat, ask, answer }) => chats.answer(chat, ask, answer),
+  stopChat: (id) => chats.stop(id),
+  retryChat: (id) => chats.retry(id),
+  leaveChat: (id) => chats.leave(id),
+  careful({ chat, on }) { if (chat) chats.setCareful(chat, Boolean(on)); else save({ careful: Boolean(on) }); return settings.careful; },
+  groups(list) {
+    if (Array.isArray(list)) save({ groups: list.slice(0, 20).map((g) => ({ id: String(g.id), name: String(g.name).slice(0, 40), relay: Boolean(g.relay), members: g.members.filter((m) => AGENTS.some((a) => a.id === m.tool)).slice(0, 6).map((m) => ({ tool: m.tool, role: String(m.role ?? '').slice(0, 500) })) })) });
+    return settings.groups;
+  },
+
+  async pickFiles() {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Add material', buttonLabel: 'Add', properties: ['openFile', 'openDirectory', 'multiSelections'] });
+    return canceled ? [] : filePaths.map(offer);
+  },
+  offerFiles: (paths) => paths.map(String).filter((p) => path.isAbsolute(p) && fs.existsSync(p)).map(offer),
+  keepPasted({ name, bytes }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-paste-'));
+    const at = path.join(dir, path.basename(String(name)) || 'Pasted image.png');
+    fs.writeFileSync(at, Buffer.from(bytes));
+    return offer(at);
+  },
+  async pickFolder(task) {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Work in a folder you already have', buttonLabel: 'Use This Folder', properties: ['openDirectory', 'createDirectory'] });
     if (canceled) return null;
-    picked.add(filePaths[0]);
-    return sessions.folder(filePaths[0]);
+    if (task) chats.useFolder(String(task), filePaths[0]); else pickedFolder = filePaths[0];
+    return path.basename(filePaths[0]);
   },
-  async startSession({ tool, task, title, owner, folder, separate, note }) {
-    if (!picked.has(folder) && !Object.values(settings.folders).some((x) => Object.values(x).includes(folder))) throw new Error('Choose the folder first.');
-    save({ folders: { ...settings.folders, [settings.active]: { ...settings.folders[settings.active], [String(task)]: folder } } });
-    return sessions.start({ tool, task: String(task), title: String(title), owner: String(owner), folder, separate: Boolean(separate), note: String(note ?? '').slice(0, 4000) });
-  },
-  reopenSession: (id) => sessions.reopen(id),
-  attachSession: (id) => { sessions.flush(); return sessions.attach(id); }, // so the window does not get the last lines twice
-  sendTask: (id) => sessions.sendTask(id),
-  stopSession: (id) => sessions.stop(id),
-  closeSession: (id) => sessions.close(id),
-  sessionChanges: (id) => sessions.changes(id),
-  installTool: (id) => sessions.terminal({ install: id }),
-  openTerminal: ({ task, session } = {}) => sessions.terminal({ task, folder: session ? sessions.get(session).folder : settings.folders[settings.active]?.[task] }),
-  showFolder: (id) => shell.openPath(sessions.get(id).folder),
+  usePicked: (task) => { if (pickedFolder) chats.useFolder(String(task), pickedFolder); pickedFolder = null; },
+  forgetPicked: () => { pickedFolder = null; },
+  files: (task) => chats.files(String(task)),
+  previewFile: ({ task, name }) => win.previewFile(chats.inside(String(task), name)),
+  openFile: ({ task, name }) => shell.openPath(chats.inside(String(task), name)),
+  showFolder: (task) => { const at = chats.folder(String(task)); if (at) shell.openPath(at); },
   openLink: (url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); },
 };
-const picked = new Set(); // folders chosen in the Mac dialog since the app started
+const offered = new Map(); // files the person picked or dropped, by a name the page can use
+let pickedFolder = null;
+function offer(at) {
+  const id = randomUUID();
+  offered.set(id, at);
+  return { id, name: path.basename(at) };
+}
+async function take(task, title, ids = []) {
+  const paths = ids.map((id) => offered.get(id)).filter(Boolean);
+  return paths.length ? chats.add(String(task), String(title), paths) : [];
+}
 
 const ours = (frame) => Boolean(frame && win && !win.isDestroyed() && frame === win.webContents.mainFrame && new URL(frame.url).hostname === 'localhost');
 ipcMain.handle('aiteam', async (event, name, value) => {
   if (!ours(event.senderFrame) || !Object.hasOwn(ACTIONS, name)) return { ok: false, error: 'Not allowed.' };
   try { return { ok: true, result: await ACTIONS[name](value) }; } catch (err) { return { ok: false, error: err.message }; }
 });
-ipcMain.on('type', (event, id, data) => { if (ours(event.senderFrame) && typeof data === 'string') sessions.write(id, data); });
-ipcMain.on('size', (event, id, cols, rows) => { if (ours(event.senderFrame)) sessions.resize(id, Number(cols), Number(rows)); });
+ipcMain.on('type', (event, id, data) => { if (ours(event.senderFrame) && typeof data === 'string') setup.type(id, data); });
+ipcMain.on('size', (event, id, cols, rows) => { if (ours(event.senderFrame)) setup.size(id, Number(cols), Number(rows)); });
 ipcMain.on('ready', (event) => {
   if (!ours(event.senderFrame)) return;
   pageReady = true;
   win.webContents.send('teams', teamList());
   win.webContents.send('update', updater.status);
-  win.webContents.send('sessions', sessions.list());
+  win.webContents.send('chats', chats.list());
   if (pendingInvite) { win.webContents.send('invite', pendingInvite); pendingInvite = null; }
 });
 
@@ -335,10 +373,13 @@ async function proxyVariables() {
   return { HTTPS_PROXY: at, HTTP_PROXY: at, https_proxy: at, http_proxy: at, NO_PROXY: skip, no_proxy: skip };
 }
 
-function startSessions() {
-  sessions = new Sessions({
-    dir: path.join(dataDir, 'sessions'), proxy: proxyVariables, command: [process.execPath, path.join(root, 'bin', 'aiteam.js')],
-    memory: { load: () => settings, save },
+function startAgents() {
+  const send = (name) => (value) => { if (win && !win.isDestroyed()) win.webContents.send(name, value); };
+  setup = new Setup({ proxy: proxyVariables });
+  setup.on('job', send('job'));
+  setup.on('screen', (id, data) => send('screen')({ id, data }));
+  chats = new Chats({
+    dir: path.join(dataDir, 'chats'), setup, version: app.getVersion(), memory: { load: () => settings, save }, ...(process.env.AITEAM_DATA && { home: path.join(dataDir, 'work') }),
     team() {
       const joined = active();
       if (joined) return { key: joined.key, name: joined.name, url: `http://localhost:${joined.port}`, token: joined.token };
@@ -346,16 +387,7 @@ function startSessions() {
       return { key: 'own', name: store.snapshot().team, url: `http://localhost:${settings.port}`, token: fs.readFileSync(keyFile, 'utf8') };
     },
   });
-  // Terminals can print a lot. Sending it in small bundles keeps the window responsive.
-  const waitingData = new Map();
-  sessions.flush = () => { for (const [id, data] of waitingData) win?.webContents.send('output', { id, data }); waitingData.clear(); };
-  sessions.on('data', (id, data) => {
-    if (!waitingData.size) setTimeout(sessions.flush, 10);
-    waitingData.set(id, (waitingData.get(id) ?? '') + data);
-  });
-  sessions.on('list', (list) => win?.webContents.send('sessions', list));
-  sessions.on('installed', (tool) => win?.webContents.send('installed', tool));
-  sessions.on('turn', (id) => win?.webContents.send('turn', id));
+  for (const name of ['list', 'chat', 'needs', 'finished']) chats.on(name, send({ list: 'chats' }[name] ?? name));
 }
 
 async function begin() {
@@ -373,7 +405,7 @@ async function begin() {
     onChange: (status) => { win?.webContents.send('update', status); buildMenus(); },
   });
 
-  startSessions();
+  startAgents();
   await startOwn();
   for (const team of settings.teams) {
     const port = await startGateway(team);
@@ -402,17 +434,18 @@ else {
   app.on('second-instance', () => showWindow());
   app.on('activate', () => { if (server) showWindow(); });
   app.on('before-quit', (event) => {
-    const busy = sessions?.running() ?? [];
+    const busy = chats?.working() ?? [];
     if (!quitting && busy.length && !process.env.AITEAM_DATA) {
       const names = busy.map((s) => s.name).join(', ');
-      const choice = dialog.showMessageBoxSync({ type: 'warning', buttons: ['Quit', 'Cancel'], defaultId: 1, cancelId: 1, message: `${names} ${busy.length === 1 ? 'is' : 'are'} still running.`, detail: 'Quitting stops them. You can open them again later and they continue where they left off.' });
+      const choice = dialog.showMessageBoxSync({ type: 'warning', buttons: ['Quit', 'Cancel'], defaultId: 1, cancelId: 1, message: `${names} ${busy.length === 1 ? 'is' : 'are'} still working.`, detail: 'Quitting stops them. The conversation is kept, and you can go on later.' });
       if (choice === 1) { event.preventDefault(); return; }
     }
     quitting = true;
   });
   app.on('will-quit', (event) => {
     event.preventDefault();
-    sessions?.end();
+    chats?.end();
+    setup?.end();
     if (settings.autoUpdate) updater?.install({ reopen: false });
     // Say goodbye, so teammates see at once that this Mac is gone.
     const goodbye = [net?.then((n) => n.close()), ...[...gateways.values()].map((g) => g.dialer?.close())].map((p) => p?.catch(() => {}));

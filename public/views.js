@@ -1,7 +1,7 @@
 // The four screens: team, inbox, task and settings.
-import { html, useState, useEffect, useRef, native, app, act, go, toast, openDialog, isAgent, isMe, you, You, nameOf, member, agent, task, decision, request, requests, mine, tasksOpen,
-  ago, since, PRESENCE, KINDS, TASK_STATUS, Icon, Avatar, Who, Faces, Button, IconButton, Keys, Field, Menu, MenuItem, PersonMenu, Empty, agentLine, sessionsOf } from './ui.js';
-import { SessionArea, SessionTabs, StartHere } from './sessions.js';
+import { html, useState, useEffect, native, app, act, go, toast, openDialog, isAgent, isMe, you, You, nameOf, member, agent, task, decision, request, requests, mine, tasksOpen,
+  ago, since, PRESENCE, KINDS, Icon, Avatar, Who, Faces, Button, IconButton, Keys, Field, Menu, MenuItem, PersonMenu, Empty, agentLine, chatsOf, toolOf } from './ui.js';
+import { AddAgent, AskCard, Conversation, Files, SetUp } from './chat.js';
 
 const taskLink = (id) => html`<a class="task-link" href="#task/${id}">${task(id)?.title}</a>`;
 const Header = ({ title, children, back }) => html`<header class="bar">${back}<h1>${title}</h1><div class="bar-end">${children}</div></header>`;
@@ -16,11 +16,11 @@ function Waiting() {
   return html`<section class="waiting"><h2>Held up</h2><ul>${rows.map((a) => {
     const { on, for: kind, ref, since: at } = a.now;
     const yours = isMe(on);
-    const here = kind === 'reply' && sessionsOf().find((x) => x.agent === a.id);
+    const here = kind === 'reply' && chatsOf().find((x) => x.agent === a.id);
     return html`<li key=${a.id} class=${yours ? 'yours' : ''}>
       <${Who} id=${a.id} /><span class="cord" aria-hidden="true"><svg viewBox="0 0 120 20" preserveAspectRatio="none"><path d="M0 10 C 40 -6, 80 26, 120 10" /></svg></span><${Who} id=${on} />
       <span class="reason">${what[kind]}<small>${since(at)}</small></span>
-      ${yours && (kind !== 'reply' || here) ? html`<${Button} kind="primary small" onClick=${() => go(here ? `task/${here.task}/${here.id}` : `inbox/${ref}`)}>${{ approval: 'Decide', answer: 'Answer', agreement: 'Decide', review: 'Review', reply: 'Open' }[kind]}<//>` : html`<span />`}
+      ${yours && (kind !== 'reply' || here) ? html`<${Button} kind="primary small" onClick=${() => go(here ? `task/${here.task}` : `inbox/${ref}`)}>${{ approval: 'Decide', answer: 'Answer', agreement: 'Decide', review: 'Review', reply: 'Open' }[kind]}<//>` : html`<span />`}
     </li>`;
   })}</ul></section>`;
 }
@@ -52,6 +52,12 @@ function PersonRow({ m }) {
   </li>`;
 }
 
+/** The beginning of a message as plain words, without tables, headings and emphasis. */
+function excerpt(text) {
+  const words = text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/^\s*\|.*$/gm, ' ').replace(/^\s*(#+|>|[-*•])\s+/gm, '').replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim();
+  return words.length > 90 ? `${words.slice(0, 90)}…` : words || '…';
+}
+
 function feedLine(e, inside) {
   const r = request(e.id);
   const t = e.brief ?? r?.brief;
@@ -65,7 +71,7 @@ function feedLine(e, inside) {
     case 'brief.changed': return html`updated ${taskLink(e.id)}`;
     case 'item.added': { const i = app.state.items.find((x) => x.id === e.id); return i && html`added “${i.text}”${on}`; }
     case 'item.changed': { const i = app.state.items.find((x) => x.id === e.id); return i && e.note && html`${{ doing: 'started', done: 'finished', todo: 'put back' }[e.note]} “${i.text}”${on}`; }
-    case 'comment.added': { const n = app.state.comments.find((x) => x.id === e.id); return n && html`wrote “${n.text.length > 90 ? `${n.text.slice(0, 90)}…` : n.text}”${on}`; }
+    case 'comment.added': { const n = app.state.comments.find((x) => x.id === e.id); return n && html`wrote “${excerpt(n.text)}”${on}`; }
     case 'decision.made': { const d = decision(e.id); return d && html`decided ${d.topic.replaceAll('-', ' ')}: <b>${d.choice}</b>`; }
     case 'conflict.opened': return html`disagreed about ${r?.topic.replaceAll('-', ' ')}`;
     case 'conflict.settled': return html`settled ${r?.topic.replaceAll('-', ' ')}: <b>${decision(r?.winner)?.choice}</b>`;
@@ -88,11 +94,13 @@ function Feed({ limit = 40 }) {
 /** The first three things that make a team work. Disappears once they are done. */
 function Start() {
   const s = app.state;
-  const steps = [
+  const steps = native ? [
+    [s.briefs.length > 0, 'Give your first task', 'Say in your own words what you need. An agent starts right away.', 'New task', 'plus', () => go('new')],
+    [s.members.length > 1, 'Invite your teammates', 'Send one link. Everyone who opens it joins this team.', 'Invite', 'user-plus', () => openDialog('invite')],
+  ] : [
     [s.members.length > 1, 'Invite your teammates', 'Send one link. Everyone who opens it joins this team.', 'Invite', 'user-plus', () => openDialog('invite')],
     [s.briefs.length > 0, 'Write the first task', 'Say what you want and how you will check it.', 'New task', 'plus', () => openDialog('task')],
-    native ? [s.agents.some((a) => a.connected), 'Start an agent on it', 'Claude, Codex, Gemini, Kimi, Qwen and others run inside AIteam.', 'Start', 'play', () => (tasksOpen()[0] ? openDialog('start', { id: tasksOpen()[0].id }) : openDialog('task'))]
-      : [s.agents.some((a) => a.connected), 'Connect your agent', 'Claude Code, Codex, Gemini, Kimi, Qwen and others.', 'Connect', 'plug', () => openDialog('connect')],
+    [s.agents.some((a) => a.connected), 'Connect your agent', 'Claude Code, Codex, Gemini, Kimi, Qwen and others.', 'Connect', 'plug', () => openDialog('connect')],
   ];
   if (steps.every(([done]) => done) || s.info.demo) return null;
   const next = steps.findIndex(([done]) => !done);
@@ -107,7 +115,7 @@ export function TeamView() {
   const here = s.members.filter((m) => m.presence !== 'offline').length;
   return html`<${Header} title=${s.team}>
       <span class="soft">${here} of ${s.members.length} here</span>
-      <${Button} icon="plug" onClick=${() => openDialog('connect')}>Connect an agent<//>
+      ${!native && html`<${Button} icon="plug" onClick=${() => openDialog('connect')}>Connect an agent<//>`}
       <${Button} icon="user-plus" kind="primary" onClick=${() => openDialog('invite')}>Invite people<//>
     <//>
     <div class="split"><div class="scroll main-col"><${Start} /><${Waiting} />
@@ -117,8 +125,8 @@ export function TeamView() {
 
 // ---- inbox -----------------------------------------------------------------
 
-const requestTitle = (x) => ({ g: x.action, q: x.text, c: `Choose: ${x.topic?.replaceAll('-', ' ')}`, r: task(x.brief)?.title })[x.id[0]];
-const requestKind = (x) => ({ g: 'wants approval', q: 'has a question', c: 'could not agree', r: 'finished' })[x.id[0]];
+const requestTitle = (x) => ({ p: x.title, g: x.action, q: x.text, c: `Choose: ${x.topic?.replaceAll('-', ' ')}`, r: task(x.brief)?.title })[x.id[0]];
+const requestKind = (x) => ({ p: 'needs your OK', g: 'wants approval', q: 'has a question', c: 'could not agree', r: 'finished' })[x.id[0]];
 const drafts = new Map(); // half-written answers survive switching between requests
 
 export async function decide(x, action) {
@@ -148,10 +156,11 @@ function Draft({ x, label, placeholder }) {
 function Detail({ x }) {
   const kind = x.id[0];
   const b = task(x.brief);
-  const others = app.state.members.filter((m) => m.id !== x.for);
+  const others = kind === 'p' ? [] : app.state.members.filter((m) => m.id !== x.for);
   const top = html`<header class="detail-top"><${Who} id=${x.by} size=${26} /><span>${requestKind(x)}</span><time>${ago(x.at)}</time>
     ${others.length > 0 && html`<${PersonMenu} align="right" value=${x.for} label="Hand this to someone else" onPick=${async (to) => { if (await act('route', { id: x.id, to })) toast(`Handed to ${you(to)}`); }}><${Avatar} id=${x.for} size=${20} presence=${false} /><span>For ${you(x.for)}</span><${Icon} name="chevron-down" size=${14} /><//>`}</header>`;
   const from = html`<p class="soft">Task: ${taskLink(b.id)}</p>`;
+  if (kind === 'p') return html`<article class="detail">${top}${from}<${AskCard} chat=${x.chat} item=${x.item} /></article>`;
   if (kind === 'g') return html`<article class="detail">${top}
     <h2>${x.action}</h2>${from}
     <dl class="facts"><div><dt>Why now</dt><dd>${x.because}</dd></div><div><dt>Type</dt><dd><${Icon} name=${KINDS[x.kind][1]} /> ${KINDS[x.kind][0]}</dd></div>
@@ -224,60 +233,37 @@ function Decisions({ b }) {
       : html`<p class="soft">When an agent makes a choice that affects others, it is recorded here with the reason, and every other agent reads it.</p>`}</section>`;
 }
 
-function Discussion({ b }) {
-  const s = app.state;
-  const [text, setText] = useState('');
-  const [pick, setPick] = useState(0);
-  const input = useRef(), list = useRef();
-  const talk = s.comments.filter((n) => n.brief === b.id).map((n) => ({ ...n, talk: true }));
-  const events = s.feed.filter((e) => ['conflict.settled', 'gate.decided', 'delivery.made', 'delivery.reviewed', 'question.answered', 'item.changed'].includes(e.type) && (e.brief ?? request(e.id)?.brief) === b.id && (e.type !== 'item.changed' || e.note === 'done'));
-  const rows = [...talk, ...events].sort((x, y) => x.at - y.at);
-  useEffect(() => { list.current.scrollTop = list.current.scrollHeight; }, [rows.length]);
-  const typed = /(?:^|\s)@([^@\n]{0,30})$/.exec(text)?.[1].toLowerCase();
-  const names = typed === undefined ? [] : [...s.members, ...s.agents].filter((x) => !isMe(x.id) && x.name.toLowerCase().startsWith(typed)).slice(0, 6);
-  const mention = (x) => { setText(text.replace(/@[^@\n]{0,30}$/, `@${x.name} `)); setPick(0); input.current.focus(); };
-  const send = async () => { if (text.trim() && await act('comment', { brief: b.id, text })) setText(''); };
-  const key = (e) => {
-    if (e.isComposing) return;
-    if (names.length) {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); return setPick((pick + (e.key === 'ArrowDown' ? 1 : names.length - 1)) % names.length); }
-      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return mention(names[pick] ?? names[0]); }
-    }
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
-  };
-  const words = (n) => n.mentions.reduce((parts, id) => parts.flatMap((p) => (typeof p !== 'string' ? [p] : p.split(new RegExp(`(@${nameOf(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'i')).map((x, i) => (i % 2 ? html`<mark class=${isMe(id) ? 'to-you' : ''}>${x}</mark>` : x)))), [n.text]);
-  const here = s.members.filter((m) => m.viewing === b.id && !isMe(m.id) && m.presence === 'active');
-  return html`<aside class="talk" aria-label="Discussion"><h2>Discussion ${here.length > 0 && html`<span class="push here"><${Faces} ids=${here.map((m) => m.id)} size=${20} label="Here now:" /> here now</span>`}</h2>
-    <ul class="scroll" ref=${list} aria-live="polite">${rows.length ? rows.map((n) => (n.talk ? html`<li class="message" key=${n.id}><${Avatar} id=${n.by} size=${28} presence=${false} /><div><p class="by"><b>${You(n.by)}</b>${isAgent(n.by) && html` <small>agent</small>`}<time>${ago(n.at)}</time></p><p>${words(n)}</p></div></li>`
-      : html`<li class="event" key=${n.seq}><p><b>${You(n.by)}</b> ${feedLine(n, true)}</p></li>`))
-      : html`<li class="quiet"><p class="soft">Talk about this task here. People see it straight away, and agents working on it read it the next time they check in. Type @ to mention someone.</p></li>`}</ul>
-    <div class="composer">${names.length > 0 && html`<div class="mention-list" role="listbox" aria-label="People and agents">${names.map((x, i) => html`<button type="button" role="option" aria-selected=${i === pick} key=${x.id} onClick=${() => mention(x)}><${Avatar} id=${x.id} size=${22} />${x.name}</button>`)}</div>`}
-      <textarea ref=${input} name="message" rows="2" maxlength="2000" aria-label="Message" placeholder="Message people and agents on this task…" value=${text} onInput=${(e) => { setText(e.target.value); setPick(0); }} onKeyDown=${key} />
-      <${IconButton} icon="send-horizontal" label="Send" disabled=${!text.trim()} onClick=${send} /></div></aside>`;
+/** Requests to people that belong to this task, answered right in the conversation. */
+function Requests({ b }) {
+  return requests().filter((x) => x.brief === b.id && x.id[0] !== 'p').map((x) => html`<li class="message" key=${x.id}><${Avatar} id=${x.by} size=${30} presence=${false} /><div class="request"><${Detail} x=${x} /></div></li>`);
 }
 
-export function TaskView({ id, sub }) {
-  const [all, setAll] = useState(false);
+/** Only what this task has: files first, and the shared parts once there is a team or something in them. */
+function Details({ b }) {
+  const team = app.state.members.length > 1;
+  return html`<aside class="details scroll" aria-label="About this task">
+    ${native && !app.state.info.demo && html`<${Files} b=${b} />`}
+    ${(app.state.items.some((i) => i.brief === b.id) || team) && html`<${Items} b=${b} />`}
+    ${(app.state.decisions.some((d) => d.brief === b.id) || team) && html`<${Decisions} b=${b} />`}
+    ${(b.done_when || b.constraints || team) && html`<section><h2>About</h2><dl class="about">${[['Done when', b.done_when], ['Limits', b.constraints]].filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}
+      ${team && html`<div><dt>Lead</dt><dd><${PersonMenu} value=${b.lead} label="Lead: ${nameOf(b.lead)}. Change" onPick=${(lead) => act('edit', { id: b.id, lead })}><${Avatar} id=${b.lead} size=${20} /><span>${You(b.lead)}</span><${Icon} name="chevron-down" size=${13} /><//></dd></div>`}</dl></section>`}</aside>`;
+}
+
+export function TaskView({ id }) {
+  const [side, setSide] = useState(localStorage.getItem('aiteam-details') !== 'off');
   const b = task(id);
   if (!b) return html`<div class="scroll"><${Empty} icon="search" title="This task is not here">It may belong to another team.<//></div>`;
-  const waiting = requests().filter((x) => x.brief === id);
-  const on = [...new Set([...b.agents, ...app.state.agents.filter((a) => a.status?.brief === id).map((a) => a.id)])].filter((a) => agent(a));
-  const last = app.state.deliveries.findLast((d) => d.brief === id && d.status !== 'replaced');
-  const toggle = (a) => act('edit', { id, agents: b.agents.includes(a) ? b.agents.filter((x) => x !== a) : [...b.agents, a] });
-  const free = app.state.agents;
-  return html`<${Header} title=${b.title}><span class="tag ${b.status}">${TASK_STATUS[b.status]}</span>
-      <${PersonMenu} align="right" value=${b.lead} label="Lead: ${nameOf(b.lead)}. Change" onPick=${(lead) => act('edit', { id, lead })}><${Avatar} id=${b.lead} size=${22} /><span>${isMe(b.lead) ? 'You lead' : `${nameOf(b.lead)} leads`}</span><//>
-      ${(on.length > 0 || !native) && html`<${Menu} align="right" label="Agents on this task" trigger=${on.length ? html`<${Faces} ids=${on} label="Agents:" />` : html`<${Icon} name="plug" /><span>Add an agent</span>`}>
-        ${free.length ? free.map((a) => html`<${MenuItem} key=${a.id} checked=${b.agents.includes(a.id)} onClick=${() => toggle(a.id)}><${Avatar} id=${a.id} size=${22} /> ${a.name}<//>`) : html`<${MenuItem} icon="plug" onClick=${() => openDialog('connect')}>Connect an agent<//>`}<//>`}
-      ${b.status !== 'done' && html`<${IconButton} icon="pencil" label="Edit task" onClick=${() => openDialog('task', { id })} />`}<//>
-    <${SessionTabs} id=${id} current=${sub} all=${all} onAll=${() => setAll(!all)} />
-    ${sub ? html`<${SessionArea} id=${id} current=${sub} all=${all} Talk=${Discussion} />` : html`<div class="split"><div class="scroll main-col">
-      ${waiting.length > 0 && html`<a class="banner" href="#inbox/${waiting[0].id}"><${Icon} name="clock" /><span><b>${waiting.length === 1 ? '1 request is waiting' : `${waiting.length} requests are waiting`}</b> for ${[...new Set(waiting.map((x) => you(x.for)))].join(' and ')}</span><span class="push">Open</span></a>`}
-      <${StartHere} b=${b} />
-      <dl class="goal">${[['Goal', b.goal], ['Done when', b.done_when], ['Limits', b.constraints]].filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
-      <${Items} b=${b} /><${Decisions} b=${b} />
-      ${last && html`<section><h2>Handed over</h2><div class="handed"><p><${Who} id=${last.by} /> <time>${ago(last.at)}</time></p><p>${last.summary}</p><p class="soft">${{ open: `Waiting for ${you(last.for)} to review it.`, accepted: `${You(last.reviewedBy)} accepted it.`, changes: `${You(last.reviewedBy)} asked for changes: ${last.note}` }[last.status]}</p></div></section>`}
-    </div><${Discussion} key=${id} b=${b} /></div>`}`;
+  const chats = chatsOf(id);
+  const spoke = app.state.comments.filter((n) => n.brief === id).map((n) => n.by);
+  const here = [...new Set([b.lead, ...b.agents, ...chats.map((c) => c.agent), ...spoke])].filter((x) => (isAgent(x) ? agent(x) : member(x)));
+  const flip = () => { setSide(!side); localStorage.setItem('aiteam-details', side ? 'off' : 'on'); };
+  return html`<${Header} title=${b.title}><${Faces} ids=${here} label="Taking part:" />
+      ${b.status !== 'done' && html`<${AddAgent} b=${b} />`}
+      ${b.status !== 'done' && html`<${Button} kind="small" icon="check" onClick=${async () => { if (await act('finish', { id, done: true })) toast('Marked as done'); }}>Mark as done<//>`}
+      <${Menu} align="right" label="More" trigger=${html`<${Icon} name="ellipsis" />`}><${MenuItem} icon="pencil" onClick=${() => openDialog('task', { id })}>Rename or edit<//>
+        ${chats.map((c) => html`<${MenuItem} key=${c.id} icon="log-out" onClick=${() => native.leaveChat(c.id)}>Take ${nameOf(c.agent)} off this task<//>`)}<//>
+      <${IconButton} icon="panel-right" label=${side ? 'Hide details' : 'Show details'} aria-pressed=${side} onClick=${flip} /><//>
+    <div class="split talk-split ${side ? '' : 'only'}"><${Conversation} b=${b} Requests=${Requests} />${side && html`<${Details} b=${b} />`}</div>`;
 }
 
 // ---- settings --------------------------------------------------------------
@@ -296,12 +282,25 @@ function AppSettings() {
   </section>`;
 }
 
+function AgentSettings() {
+  const [careful, setCareful] = useState(null);
+  useEffect(() => { native.careful({}).then(setCareful); }, []);
+  if (!app.agents) return null;
+  return html`<section><h2>Agents on this Mac</h2><p class="soft">Each one uses your own account with its maker.</p>
+    <ul class="members">${app.agents.map((a) => html`<li key=${a.id}><span><b>${a.name}</b><small>${a.product}, ${a.maker}</small></span>${a.needs || app.jobs[a.id]?.state === 'running' ? html`<${SetUp} tool=${a.id} compact />` : html`<span class="ready"><${Icon} name="check" size=${14} /> On this Mac</span>`}</li>`)}</ul>
+    <h2>Groups <span class="push"><${Button} kind="small" icon="plus" onClick=${() => openDialog('group')}>New group<//></span></h2>
+    ${app.groups.length ? html`<ul class="members">${app.groups.map((g) => html`<li key=${g.id}><span><b>${g.name}</b><small>${g.members.map((m) => toolOf(m.tool)?.name).join(g.relay ? ', then ' : ' and ')}</small></span><${Button} kind="small" onClick=${() => openDialog('group', { id: g.id })}>Edit<//></li>`)}</ul>` : html`<p class="soft">For example, one agent writes and another one checks.</p>`}
+    ${careful !== null && html`<label class="setting"><div><h3>Ask me before every change</h3><p>Otherwise agents work freely with files in the task’s folder, and ask before anything else. Applies to new tasks.</p></div><input type="checkbox" class="switch" name="careful" checked=${careful} onChange=${async (e) => setCareful(await native.careful({ on: e.target.checked }))} /></label>`}
+    <p class="soft">Using an agent in another app or on another computer? <button type="button" class="text-button" onClick=${() => openDialog('connect')}>Connect it by hand</button></p></section>`;
+}
+
 export function SettingsView() {
   const s = app.state;
   const owner = isMe(s.owner);
   const [name, setName] = useState(s.team);
   const save = async (e) => { e.preventDefault(); if (name.trim() && name !== s.team && await act('team', { name })) toast('Team name saved'); };
   return html`<${Header} title="Settings" /><div class="scroll settings">
+    ${native && !s.info.demo && html`<${AgentSettings} />`}
     <section><h2>Team</h2>
       ${owner ? html`<form class="setting" onSubmit=${save}><${Field} label="Team name"><input name="team" value=${name} maxlength="40" autocomplete="off" onInput=${(e) => setName(e.target.value)} /><//><button class="button" type="submit" disabled=${!name.trim() || name === s.team}><span>Save</span></button></form>` : html`<p class="soft">${nameOf(s.owner)} hosts this team. AIteam works while their computer is awake and online.</p>`}
       <ul class="members">${s.members.map((m) => html`<li key=${m.id}><${Avatar} id=${m.id} size=${30} /><span><b>${m.name}</b>${isMe(m.id) ? ' (you)' : ''}<small>${m.id === s.owner ? 'Hosts the team' : 'Can answer, approve and edit'}</small></span>

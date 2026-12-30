@@ -1,0 +1,259 @@
+// Holds a conversation with an agent program. Every driver has the same few methods and reports the same events:
+//   session {id}          the conversation can be continued later with this id
+//   text {id, delta}      part of a message to the person; a new id starts a new message
+//   step {id, title, kind, status, detail}   something the agent does: read, edit, run, search, think, other
+//   ask {id, title, detail, kind, always}    needs the person's permission; answer with respond()
+//   done {}               the agent has finished its turn
+//   problem {text, signIn}  the turn failed; signIn is true when the person has to sign in first
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import readline from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+const SIGN_IN = /not logged in|log ?in|authenticat|sign ?in|unauthorized|api key|\b401\b|credential/i;
+const short = (s, n = 160) => { const one = String(s ?? '').replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n)}…` : one; };
+
+/** A program that reads and writes one JSON message per line. */
+class Program extends EventEmitter {
+  constructor({ command, args, cwd, env }) {
+    super();
+    this.waiting = new Map();
+    this.count = 0;
+    this.errors = '';
+    this.child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    this.child.on('error', (err) => this.end(err.message));
+    this.child.stdin.on('error', () => {}); // it has quit; "close" says so
+    this.child.stderr.on('data', (d) => { this.errors = (this.errors + d).slice(-4000); });
+    this.child.on('close', () => this.end(this.errors));
+    readline.createInterface({ input: this.child.stdout }).on('line', (line) => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; } // some tools print notices between messages
+      this.emit('message', message);
+    });
+  }
+
+  end(reason) {
+    if (this.ended) return;
+    this.ended = true;
+    for (const { reject } of this.waiting.values()) reject(new Error(short(reason, 400) || 'The agent stopped.'));
+    this.waiting.clear();
+    this.emit('end', short(reason, 400));
+  }
+
+  write(message) { if (!this.ended) this.child.stdin.write(`${JSON.stringify(message)}\n`); }
+
+  /** JSON-RPC, as spoken by Codex and by every Agent Client Protocol tool. */
+  call(method, params) {
+    if (this.ended) return Promise.reject(new Error('The agent stopped.'));
+    this.count += 1;
+    const id = this.count;
+    return new Promise((resolve, reject) => { this.waiting.set(id, { resolve, reject }); this.write({ jsonrpc: '2.0', id, method, params }); });
+  }
+  /** Returns true if the message was the answer to a call. */
+  settle(message) {
+    if (message.method || !this.waiting.has(message.id)) return false;
+    const { resolve, reject } = this.waiting.get(message.id);
+    this.waiting.delete(message.id);
+    if (message.error) reject(Object.assign(new Error(typeof message.error.data === 'string' && !message.error.message ? message.error.data : message.error.message), { code: message.error.code }));
+    else resolve(message.result);
+    return true;
+  }
+
+  /** Ends the program and everything it started. */
+  kill() {
+    if (this.ended) return;
+    const { pid } = this.child;
+    const send = (signal) => { try { process.kill(-pid, signal); } catch { /* already gone */ } };
+    send('SIGTERM');
+    setTimeout(() => { if (!this.ended) send('SIGKILL'); }, 3000).unref();
+  }
+}
+
+class Driver extends EventEmitter {
+  constructor(options) { super(); Object.assign(this, options); this.asks = new Map(); }
+  run(args) {
+    this.program = new Program({ command: this.bin, args, cwd: this.cwd, env: this.env });
+    this.program.on('message', (m) => { try { this.hear(m); } catch (err) { console.error('Could not read a message from the agent:', err); } });
+    this.program.on('end', (reason) => { this.asks.clear(); this.emit('end', reason); });
+  }
+  get running() { return Boolean(this.program && !this.program.ended); }
+  fail(message) { this.emit('problem', { text: short(message, 500) || 'The agent stopped without saying why.', signIn: SIGN_IN.test(message ?? '') }); }
+  close() { this.program?.kill(); }
+}
+
+// ---- Claude Code -----------------------------------------------------------
+
+const CLAUDE_STEPS = { Read: 'read', Glob: 'search', Grep: 'search', LS: 'read', Write: 'edit', Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Bash: 'run', WebFetch: 'web', WebSearch: 'web', Agent: 'think', Task: 'think', Skill: 'think' };
+
+export class ClaudeDriver extends Driver {
+  async start() {
+    this.run(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+      ...(this.resume ? ['--resume', this.resume] : []), '--permission-mode', this.careful ? 'default' : 'acceptEdits', '--permission-prompt-tool', 'mcp__aiteam_permission__ask',
+      '--append-system-prompt', this.introduction, '--mcp-config', this.config, '--allowedTools', 'mcp__aiteam', '--disallowedTools', 'AskUserQuestion']);
+  }
+  send(text) { this.program.write({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }); }
+  hear(m) {
+    if (m.type === 'system' && m.subtype === 'init') this.emit('session', { id: m.session_id });
+    if (m.parent_tool_use_id) return; // the work of helpers that Claude started itself
+    if (m.type === 'stream_event') {
+      const { event } = m;
+      if (event.type === 'message_start') this.message = event.message.id;
+      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') this.emit('text', { id: `${this.message}-${event.index}`, delta: event.delta.text });
+    }
+    if (m.type === 'assistant') {
+      if (m.error) this.error = m.message.content.find((c) => c.type === 'text')?.text ?? m.error;
+      for (const c of m.message.content) if (c.type === 'tool_use' && !/^mcp__aiteam/.test(c.name) && !['ToolSearch', 'TodoWrite'].includes(c.name)) this.emit('step', { id: c.id, status: 'working', ...describeClaude(c.name, c.input, this.cwd) });
+    }
+    if (m.type === 'user' && Array.isArray(m.message?.content)) for (const c of m.message.content) if (c.type === 'tool_result') this.emit('step', { id: c.tool_use_id, status: c.is_error ? 'failed' : 'done' });
+    if (m.type === 'result') {
+      if (m.is_error) this.fail(this.error ?? m.result ?? m.errors?.join(' ') ?? m.subtype); else this.emit('done', {});
+      this.error = null;
+    }
+  }
+  /** Called by AIteam's own permission service, which Claude Code asks before it does something it may not. */
+  permission({ tool_name: name, input, tool_use_id: call }) {
+    return new Promise((resolve) => {
+      const id = call ?? `ask-${Date.now()}`;
+      this.asks.set(id, (answer) => resolve(answer === 'no' ? { behavior: 'deny', message: 'The person said no. Ask them how to go on.' } : { behavior: 'allow', updatedInput: input }));
+      this.emit('ask', { id, always: true, ...describeClaude(name, input, this.cwd) });
+    });
+  }
+  respond(id, answer) { this.asks.get(id)?.(answer); this.asks.delete(id); }
+  stop() { if (this.program && !this.program.ended) { try { process.kill(this.program.child.pid, 'SIGINT'); } catch { /* gone */ } } }
+}
+
+export function describeClaude(name, input = {}, cwd = '') {
+  const file = input.file_path ?? input.notebook_path ?? input.path;
+  const shown = file && path.relative(cwd, file).startsWith('..') ? file : file && path.relative(cwd, file);
+  const kind = CLAUDE_STEPS[name] ?? 'other';
+  const title = { read: `Read ${shown ?? 'the folder'}`, edit: `${name === 'Write' ? 'Write' : 'Change'} ${shown ?? 'a file'}`, search: `Look for “${short(input.pattern, 60)}”`, run: short(input.description, 140) || 'Run a command', web: name === 'WebFetch' ? `Open ${short(input.url, 90)}` : `Search the web for “${short(input.query, 80)}”`, think: short(input.description, 120) || 'Work on a part of it' }[kind];
+  return { kind, title: title ?? name.replace(/^mcp__([^_]+(?:_[^_]+)*)__/, '$1: ').replaceAll('_', ' '), detail: kind === 'run' ? input.command : kind === 'edit' ? input.content ?? input.new_string : undefined };
+}
+
+// ---- Codex -----------------------------------------------------------------
+
+export class CodexDriver extends Driver {
+  async start() {
+    this.run(['app-server']);
+    await this.program.call('initialize', { clientInfo: { name: 'aiteam', title: 'AIteam', version: this.version } });
+    this.program.write({ jsonrpc: '2.0', method: 'initialized' });
+    const options = { cwd: this.cwd, approvalPolicy: this.careful ? 'untrusted' : 'on-request', sandbox: 'workspace-write', developerInstructions: this.introduction,
+      config: { mcp_servers: { aiteam: { url: this.mcp.url, bearer_token_env_var: 'AITEAM_TOKEN' } } } };
+    const { thread } = this.resume ? await this.program.call('thread/resume', { threadId: this.resume, ...options }) : await this.program.call('thread/start', options);
+    this.thread = thread.id;
+    this.emit('session', { id: thread.id });
+  }
+  send(text) {
+    this.program.call('turn/start', { threadId: this.thread, input: [{ type: 'text', text, text_elements: [] }] }).then((r) => { this.turn = r.turn.id; }, (err) => this.fail(err.message));
+  }
+  hear(m) {
+    if (this.program.settle(m)) return;
+    const p = m.params ?? {};
+    if (m.id !== undefined && m.method) { this.request(m); return; }
+    if (p.threadId && this.thread && p.threadId !== this.thread) return;
+    if (m.method === 'turn/started') this.turn = p.turn.id;
+    if (m.method === 'item/agentMessage/delta') { this.streamed = p.itemId; this.emit('text', { id: p.itemId, delta: p.delta }); }
+    if (m.method === 'item/started' || m.method === 'item/completed') {
+      const over = m.method === 'item/completed';
+      const { item } = p;
+      if (item.type === 'agentMessage' && over && this.streamed !== item.id && item.text) this.emit('text', { id: item.id, delta: item.text });
+      const step = describeCodex(item, this.cwd);
+      if (step) this.emit('step', { id: item.id, status: !over ? 'working' : ['failed', 'declined'].includes(item.status) ? 'failed' : 'done', ...step });
+    }
+    if (m.method === 'turn/completed') { if (p.turn.status === 'failed') this.fail(p.turn.error?.message); else this.emit('done', {}); }
+  }
+  request({ id, method, params }) {
+    const reply = (result) => this.program.write({ jsonrpc: '2.0', id, result });
+    if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+      const run = method.includes('command');
+      const key = `ask-${id}`;
+      this.asks.set(key, (answer) => reply({ decision: { yes: 'accept', always: 'acceptForSession', no: 'decline' }[answer] }));
+      this.emit('ask', { id: key, always: true, kind: run ? 'run' : 'edit', title: short(params.reason, 200) || (run ? 'Run a command' : 'Change files outside the task folder'), detail: params.command ?? params.grantRoot ?? undefined });
+    } else if (method === 'mcpServer/elicitation/request') reply({ action: 'decline', content: null });
+    else this.program.write({ jsonrpc: '2.0', id, error: { code: -32601, message: 'AIteam does not support this.' } });
+  }
+  respond(id, answer) { this.asks.get(id)?.(answer); this.asks.delete(id); }
+  stop() { if (this.turn) this.program.call('turn/interrupt', { threadId: this.thread, turnId: this.turn }).catch(() => {}); }
+}
+
+function describeCodex(item, cwd) {
+  const name = (p) => path.relative(cwd, p).startsWith('..') ? p : path.relative(cwd, p);
+  switch (item.type) {
+    case 'commandExecution': return { kind: 'run', title: 'Run a command', detail: item.command };
+    case 'fileChange': return { kind: 'edit', title: `Change ${item.changes.slice(0, 3).map((c) => name(c.path)).join(', ')}${item.changes.length > 3 ? ` and ${item.changes.length - 3} more` : ''}` };
+    case 'mcpToolCall': return item.server === 'aiteam' ? null : { kind: 'other', title: `${item.server}: ${item.tool}` };
+    case 'webSearch': return { kind: 'web', title: `Search the web for “${short(item.query, 80)}”` };
+    default: return null;
+  }
+}
+
+// ---- Agent Client Protocol: Gemini, Antigravity, Kimi, Qwen, Grok, MiniMax, OpenCode ----
+
+const ACP_KINDS = { read: 'read', edit: 'edit', delete: 'edit', move: 'edit', search: 'search', execute: 'run', think: 'think', fetch: 'web' };
+
+export class AcpDriver extends Driver {
+  async start() {
+    this.run(this.args);
+    const { authMethods = [], agentCapabilities = {} } = await this.program.call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'aiteam', title: 'AIteam', version: this.version } });
+    this.methods = authMethods;
+    const place = { cwd: this.cwd, mcpServers: [{ type: 'http', name: 'aiteam', url: this.mcp.url, headers: [{ name: 'Authorization', value: `Bearer ${this.mcp.token}` }] }] };
+    try {
+      if (this.resume && agentCapabilities.loadSession) {
+        this.silent = true; // loading repeats the old conversation, which AIteam already shows
+        await this.program.call('session/load', { sessionId: this.resume, ...place });
+        this.silent = false;
+        this.session = this.resume;
+      } else this.session = (await this.program.call('session/new', place)).sessionId;
+    } catch (err) {
+      this.silent = false;
+      if (err.code === -32000) throw Object.assign(err, { signIn: true });
+      throw err;
+    }
+    this.fresh = !this.resume;
+    this.emit('session', { id: this.session });
+  }
+  /** Lets the tool open its own sign-in page. */
+  signIn(method) { return this.program.call('authenticate', { methodId: method }); }
+
+  send(text, files = []) {
+    const intro = this.fresh ? `${this.introduction}\n\n---\n\n` : ''; // this protocol has no separate place for it
+    this.fresh = false;
+    this.block = (this.block ?? 0) + 1;
+    const prompt = [{ type: 'text', text: intro + text }, ...files.map((f) => ({ type: 'resource_link', uri: pathToFileURL(f).href, name: path.basename(f) }))];
+    this.program.call('session/prompt', { sessionId: this.session, prompt }).then(({ stopReason }) => (stopReason === 'refusal' ? this.fail('The agent declined to continue.') : this.emit('done', {})), (err) => { if (this.running) this.fail(err.message); });
+  }
+  hear(m) {
+    if (this.program.settle(m)) return;
+    if (m.method === 'session/update' && !this.silent) this.update(m.params.update);
+    if (m.method === 'session/request_permission') this.permission(m);
+    else if (m.id !== undefined && m.method) this.program.write({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'AIteam does not support this.' } });
+  }
+  update(u) {
+    if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') this.emit('text', { id: `m${this.block}`, delta: u.content.text });
+    if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+      this.block += 1; // text after a step is a new message
+      if (/aiteam/i.test(u.title ?? '') || this.own?.has(u.toolCallId)) { (this.own ??= new Set()).add(u.toolCallId); return; }
+      this.emit('step', { id: u.toolCallId, ...(u.title && { title: short(u.title, 140) }), ...(u.kind && { kind: ACP_KINDS[u.kind] ?? 'other' }), status: { completed: 'done', failed: 'failed' }[u.status] ?? 'working', ...(u.rawInput?.command && { detail: String(u.rawInput.command) }) });
+    }
+  }
+  permission({ id, params: { toolCall = {}, options = [] } }) {
+    const pick = (...kinds) => kinds.map((k) => options.find((o) => o.kind === k)).find(Boolean)?.optionId;
+    const reply = (optionId) => this.program.write({ jsonrpc: '2.0', id, result: { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } } });
+    const kind = ACP_KINDS[toolCall.kind] ?? 'other';
+    const places = (toolCall.locations ?? []).map((l) => path.resolve(this.cwd, l.path));
+    const inside = places.length > 0 && places.every((p) => p === this.cwd || p.startsWith(this.cwd + path.sep));
+    // AIteam's own functions are always fine, and so are files in the task's folder unless the person wants to see every step.
+    if (/aiteam/i.test(toolCall.title ?? '') || (!this.careful && ['read', 'edit'].includes(kind) && inside && toolCall.kind !== 'delete')) { reply(pick('allow_once', 'allow_always')); return; }
+    const key = `ask-${id}`;
+    this.asks.set(key, (answer) => reply(answer === 'no' ? pick('reject_once', 'reject_always') : answer === 'always' ? pick('allow_always', 'allow_once') : pick('allow_once', 'allow_always')));
+    this.emit('ask', { id: key, kind, always: Boolean(pick('allow_always')), title: short(toolCall.title, 200) || 'Do something that needs your permission', detail: toolCall.rawInput?.command && String(toolCall.rawInput.command) });
+  }
+  respond(id, answer) { this.asks.get(id)?.(answer); this.asks.delete(id); }
+  stop() {
+    this.program.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.session } });
+    for (const [id] of this.asks) this.respond(id, 'no');
+  }
+}
+
+export const driverFor = (tool) => ({ claude: ClaudeDriver, codex: CodexDriver }[tool.talk] ?? AcpDriver);

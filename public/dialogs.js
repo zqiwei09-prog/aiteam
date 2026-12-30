@@ -1,7 +1,7 @@
-import { html, useState, useEffect, useRef, native, app, api, act, go, toast, openDialog, closeDialog, isMe, nameOf, task, requests, sessionsOf,
-  Icon, Avatar, Button, Field, CopyBox, PersonMenu } from './ui.js';
+import { html, useState, useEffect, useRef, native, app, api, act, go, toast, openDialog, closeDialog, isMe, nameOf, task, requests,
+  Icon, Button, Field, CopyBox } from './ui.js';
 import { TOOLS, setup } from './tools.js';
-import { StartDialog } from './sessions.js';
+import { GroupDialog } from './chat.js';
 
 const form = (fn) => (e) => { e.preventDefault(); return fn(Object.fromEntries(new FormData(e.target))); };
 
@@ -30,23 +30,14 @@ function InviteDialog() {
 }
 
 function TaskDialog({ id }) {
-  const b = id && task(id);
-  const [lead, setLead] = useState(b?.lead ?? app.state.me);
-  const [agents, setAgents] = useState(b?.agents ?? []);
-  const submit = form(async (v) => {
-    const out = b ? await act('edit', { ...v, id, lead, agents }) : await act('brief', { ...v, lead, agents });
-    if (!out) return;
-    closeDialog();
-    if (!b) go(`task/${out.id}`);
-  });
-  return html`<h2>${b ? 'Edit task' : 'New task'}</h2><form onSubmit=${submit}>
-    <${Field} label="Title"><input name="title" required maxlength="120" autocomplete="off" autofocus placeholder="Launch the paid plan" value=${b?.title} /><//>
-    <${Field} label="Goal"><textarea name="goal" required rows="2" maxlength="4000" placeholder="What should be true, and for whom?" value=${b?.goal} /><//>
-    <${Field} label="Done when" hint="Agents hand over their work against this."><textarea name="done_when" required rows="2" maxlength="2000" placeholder="How will you check it?" value=${b?.done_when} /><//>
-    <${Field} label="Limits (optional)"><textarea name="constraints" rows="2" maxlength="2000" placeholder="What must not happen?" value=${b?.constraints} /><//>
-    <div class="row between"><${PersonMenu} value=${lead} label="Choose who leads" onPick=${setLead}><${Avatar} id=${lead} size=${22} /><span>${isMe(lead) ? 'You lead' : `${nameOf(lead)} leads`}</span><${Icon} name="chevron-down" size=${14} /><//>
-      <div class="chips" role="group" aria-label="Agents on this task">${app.state.agents.map((a) => html`<button type="button" key=${a.id} class="chip" aria-pressed=${agents.includes(a.id)} onClick=${() => setAgents(agents.includes(a.id) ? agents.filter((x) => x !== a.id) : [...agents, a.id])}><${Avatar} id=${a.id} size=${18} presence=${false} />${a.name}</button>`)}</div></div>
-    <${Actions} label=${b ? 'Save changes' : 'Create task'} /></form>`;
+  const b = task(id);
+  const submit = form(async (v) => { if (await act('edit', { ...v, id })) closeDialog(); });
+  return html`<h2>Edit task</h2><form onSubmit=${submit}>
+    <${Field} label="Title"><input name="title" required maxlength="120" autocomplete="off" autofocus value=${b.title} /><//>
+    <${Field} label="Goal"><textarea name="goal" required rows="3" maxlength="4000" value=${b.goal} /><//>
+    <${Field} label="Done when (optional)" hint="Agents check their work against this."><textarea name="done_when" rows="2" maxlength="2000" placeholder="How will you know it is good?" value=${b.done_when} /><//>
+    <${Field} label="Limits (optional)"><textarea name="constraints" rows="2" maxlength="2000" placeholder="What must not happen?" value=${b.constraints} /><//>
+    <${Actions} label="Save changes" /></form>`;
 }
 
 function DecideDialog({ brief }) {
@@ -87,7 +78,7 @@ function ConnectDialog() {
         <${Field} label="Name"><input name="name" required maxlength="40" autocomplete="off" autofocus value=${suggestion} aria-invalid=${Boolean(error)} /><//>${error && html`<p class="notice" role="alert">${error}</p>`}
         <footer><button class="button primary" type="submit"><span>Continue</span></button><${Button} icon="arrow-left" onClick=${() => { setTool(null); setError(''); }}>Choose another tool<//></footer></form>`;
   }
-  return html`<h2>Connect an agent that runs elsewhere</h2><p>${native ? 'Agents on this Mac are easier: open a task and choose “Start an agent”. Use this for desktop apps and agents on other machines.' : 'Your agent stays in its own tool. Which one do you use?'}</p>
+  return html`<h2>Connect an agent that runs elsewhere</h2><p>${native ? 'You do not need this for agents on this Mac: they start by themselves when you give them a task. It is for desktop apps and agents on other machines.' : 'Your agent stays in its own tool. Which one do you use?'}</p>
     <div class="search"><${Icon} name="search" /><input type="search" aria-label="Find a tool" placeholder="Claude Code, Codex, Kimi…" autofocus value=${find} onInput=${(e) => setFind(e.target.value)} /></div>
     <ul class="tools">${list.map((t) => html`<li key=${t.id}><button type="button" onClick=${() => setTool(t)}><b>${t.name}</b><small>${t.maker}</small></button></li>`)}</ul>
     ${!list.length && html`<p class="soft">Not on the list? Clear the search and choose “Other tool”. Anything that supports MCP works.</p>`}
@@ -129,9 +120,8 @@ function PaletteDialog() {
     { label: 'Team', icon: 'users', run: () => go('team') }, { label: 'Inbox', icon: 'inbox', run: () => go('inbox') },
     ...requests().filter((x) => isMe(x.for)).map((x) => ({ label: x.action ?? x.text ?? x.summary ?? `Choose: ${x.topic}`, kind: 'Waiting for you', icon: 'clock', run: () => go(`inbox/${x.id}`) })),
     ...app.state.briefs.map((b) => ({ label: b.title, kind: 'Task', icon: b.status === 'done' ? 'circle-check' : 'circle-dot', run: () => go(`task/${b.id}`) })),
-    ...sessionsOf().map((x) => ({ label: x.name, kind: `Agent on ${app.state.briefs.find((b) => b.id === x.task)?.title}`, icon: 'square-terminal', run: () => go(`task/${x.task}/${x.id}`) })),
-    { label: 'New task', icon: 'plus', run: () => openDialog('task') }, { label: 'Invite people', icon: 'user-plus', run: () => openDialog('invite') },
-    { label: 'Connect an agent', icon: 'plug', run: () => openDialog('connect') }, { label: 'Set your status', icon: 'pencil', run: () => openDialog('status') }, { label: 'Settings', icon: 'settings', run: () => go('settings') },
+    { label: 'New task', icon: 'plus', run: () => go('new') }, { label: 'Invite people', icon: 'user-plus', run: () => openDialog('invite') },
+    { label: 'Set your status', icon: 'pencil', run: () => openDialog('status') }, { label: 'Settings', icon: 'settings', run: () => go('settings') },
   ];
   const words = find.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = all.filter((x) => words.every((w) => `${x.label} ${x.kind ?? ''}`.toLowerCase().includes(w))).slice(0, 9);
@@ -146,7 +136,7 @@ function PaletteDialog() {
     ${!hits.length && html`<p class="soft pad">Nothing matches “${find}”.</p>`}`;
 }
 
-const DIALOGS = { invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog, start: StartDialog };
+const DIALOGS = { invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog, group: GroupDialog };
 
 export function Dialog() {
   const box = useRef();

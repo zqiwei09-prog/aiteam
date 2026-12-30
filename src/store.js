@@ -264,8 +264,15 @@ export class Store extends EventEmitter {
     if (before?.state !== state) this.emit('presence');
   }
 
-  addAgent(owner, { name, client }) {
+  addAgent(owner, { name, client, reuse }) {
     const label = text(name, 'name', { max: 40 });
+    // An agent the same person added long ago and never used gives its place to the new one.
+    const old = reuse && [...this.agents.values()].find((a) => a.name === label && a.owner === owner && !a.connected && !a.revoked && this.now() - a.at > 3600_000);
+    if (old) {
+      const token = newToken('ata_');
+      this.commit('agent.added', owner, { id: old.id, name: label, client: text(client, 'client', { max: 40 }), owner, tokenHash: hash(token) });
+      return { id: old.id, token };
+    }
     if (this.taken(label)) throw new RuleError(`The name "${label}" is already used in this team.`, 409);
     const token = newToken('ata_');
     const id = this.nextId('a');
@@ -337,9 +344,16 @@ export class Store extends EventEmitter {
     if (agents !== undefined) next.agents = this.agentIds(agents);
     if (title !== undefined) next.title = text(title, 'title', { max: 120 });
     if (goal !== undefined) next.goal = text(goal, 'goal', { max: 4000 });
-    if (done_when !== undefined) next.done_when = text(done_when, 'done_when', { max: 2000 });
+    if (done_when !== undefined) next.done_when = text(done_when, 'done_when', { max: 2000, required: false });
     if (constraints !== undefined) next.constraints = text(constraints, 'constraints', { max: 2000, required: false });
     this.commit('brief.changed', member, next);
+  }
+
+  /** People decide when a task is finished, and can pick it up again. */
+  finish(member, { id, done }) {
+    const b = this.find(this.briefs, id, 'task');
+    this.commit('brief.changed', member, { id: b.id, status: done ? 'done' : 'open' });
+    if (done) for (const d of this.deliveries.values()) if (d.brief === b.id && d.status === 'open') this.commit('delivery.reviewed', member, { id: d.id, verdict: 'accepted', note: '' });
   }
 
   // ---- shared by people and agents ----------------------------------------
@@ -378,7 +392,7 @@ export class Store extends EventEmitter {
 
   comment(by, { brief, text: words }) {
     const b = this.brief(brief, { writable: false });
-    const body = text(words, 'text', { max: 2000 });
+    const body = text(words, 'text', { max: 8000 });
     const id = this.nextId('n');
     this.commit('comment.added', by, { id, brief: b.id, text: body, mentions: this.mentions(body) });
     return { id };
@@ -441,7 +455,7 @@ export class Store extends EventEmitter {
       id,
       title: text(title, 'title', { max: 120 }),
       goal: text(goal, 'goal', { max: 4000 }),
-      done_when: text(done_when, 'done_when', { max: 2000 }),
+      done_when: text(done_when, 'done_when', { max: 2000, required: false }),
       constraints: text(constraints, 'constraints', { max: 2000, required: false }),
       lead: lead ? this.person(lead) : member,
       agents: this.agentIds(agents),
@@ -730,7 +744,7 @@ export class Store extends EventEmitter {
       }),
       agents: all(this.agents).filter((a) => !a.revoked).map((a) => ({ ...strip(a), now: this.agentState(a) })),
       names: Object.fromEntries([...all(this.members), ...all(this.agents)].map((x) => [x.id, x.name])),
-      briefs: all(this.briefs), decisions: all(this.decisions), items: all(this.items), comments: all(this.comments).slice(-500), feed: this.feed,
+      briefs: all(this.briefs), decisions: all(this.decisions), items: all(this.items), comments: all(this.comments).slice(-300), feed: this.feed,
       questions: all(this.questions).map(routed), conflicts: all(this.conflicts).map(routed), gates: all(this.gates).map(routed), deliveries: all(this.deliveries).map(routed),
     };
   }

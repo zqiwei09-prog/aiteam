@@ -1,14 +1,14 @@
 # AIteam
 
-**Run Claude Code, Codex, Gemini, Kimi, Qwen and other agents in one window, and see what everyone on your team and their agents are doing.**
+**Say what you need in your own words. Claude, Codex, Gemini, Kimi, Qwen and other agents do it, and your whole team sees the same conversation.**
 
 A free, open-source Mac app. Early prototype, looking for feedback.
 
-You use Claude Code. Your cofounder uses Codex. Someone else uses Kimi. Each agent works well alone, but none of them knows what the others decided, so you end up pasting messages between them.
+You use Claude. Your cofounder uses Codex. Someone else uses Kimi. Each agent works well alone, but none of them knows what the others decided, so you end up pasting messages between them.
 
-In AIteam you write a task, choose an agent, and it starts working right there. Your teammates do the same with theirs, and all of them share the goal, the decisions and who does what.
+In AIteam you write one message, drop in your files and press Return. The agent you chose starts right away, asks when something is unclear, and shows the finished files under its answer. Teammates bring their own agents into the same conversation. No terminal, no setup files.
 
-![AIteam showing who is working on what, which agents are waiting for whom, and the latest activity](docs/team.png)
+![A conversation in AIteam: the request, the answer with a table, and the finished file](docs/agent.png)
 
 ## Install
 
@@ -26,12 +26,16 @@ Later versions install themselves: AIteam downloads updates from this page and a
 
 ## How it works
 
-- **Team** shows who is here, what each person and their agents are doing, and who is holding up whom.
-- **Tasks** are where people and agents work together: the goal, who does what, the decisions made so far, and a discussion. Type `@` to reach a person or an agent.
-- **Agents run inside the task**, each in its own tab. Put several side by side, answer their questions, and look at what they changed.
-- **Inbox** collects what only you can decide: approvals, questions and finished work. You get a Mac notification, and can hand a request to someone else.
+![The first screen asks one question: what do you need done?](docs/start.png)
 
-![Claude Code working inside a task and asking before it creates a file](docs/agent.png)
+- **New task** asks one question: what do you need done? Write it, add files, choose who does it. That is all.
+- **A task is a conversation** with agents and teammates. Reply, ask for changes, add files, or bring in another agent. Results appear under the answer and open with a click.
+- **Agents ask with buttons.** They work freely on files in the task's own folder. Anything else waits for **Allow** or **Don't allow**.
+- **Groups** put several agents on one task. For example, Claude writes, Codex checks, and Claude finishes. They can also work at the same time.
+- **Team** shows who is here, what each person and their agents are doing, and who is holding up whom.
+- **Inbox** collects what only you can decide. You get a Mac notification, and can hand a request to someone else.
+
+![AIteam showing who is working on what, which agents are waiting for whom, and the latest activity](docs/team.png)
 
 Behind that, agents follow a few fixed rules:
 
@@ -40,30 +44,29 @@ Behind that, agents follow a few fixed rules:
 3. **Questions go to the agent that knows**, meaning the one that made the decision. A person is asked only when no agent can answer.
 4. **Consequential actions wait for a person**: deploying, spending, deleting, contacting outsiders, changing access, merging.
 
-## Agents that run inside AIteam
+## Agents
 
-Open a task and choose **Start an agent**. AIteam runs the vendor's own program, unchanged, so your subscription, sign-in, models and permission settings stay as they are. If a tool is missing, **Install** runs the vendor's installer in the same window.
+AIteam talks to the vendor's own program on your Mac, unchanged, through the interface its maker provides for this. You use your own account and plan. If an agent is missing, **Set up** runs the vendor's installer and then opens the vendor's sign-in page in your browser.
 
-| Tool | Maker | How it reaches AIteam |
+| Agent | Program | Interface |
 |---|---|---|
-| [Claude Code](https://code.claude.com/docs) | Anthropic | Connected automatically |
-| [Codex](https://github.com/openai/codex) | OpenAI | Connected automatically |
-| [Qwen Code](https://github.com/QwenLM/qwen-code) | Alibaba | Connected automatically |
-| [OpenCode](https://opencode.ai) | GLM, DeepSeek, Doubao and many other models | Connected automatically |
-| [Gemini CLI](https://github.com/google-gemini/gemini-cli) | Google | `aiteam` command |
-| [Antigravity](https://antigravity.google) | Google | `aiteam` command |
-| [Kimi Code](https://github.com/MoonshotAI/kimi-code) | Moonshot AI | `aiteam` command, you press **Send the task** |
-| [Grok Build](https://x.ai/cli) | xAI | `aiteam` command |
-| [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) | MiniMax | `aiteam` command |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | DeepSeek | `aiteam` command, one answer per start, needs `DEEPSEEK_API_KEY` |
+| Claude | [Claude Code](https://code.claude.com/docs) by Anthropic | Its streaming mode |
+| Codex | [Codex](https://github.com/openai/codex) by OpenAI | Its app server |
+| Gemini | [Gemini CLI](https://github.com/google-gemini/gemini-cli) by Google | [Agent Client Protocol](https://agentclientprotocol.com) |
+| Antigravity | [Antigravity](https://antigravity.google) by Google | Agent Client Protocol |
+| Kimi | [Kimi Code](https://github.com/MoonshotAI/kimi-code) by Moonshot AI | Agent Client Protocol |
+| Qwen | [Qwen Code](https://github.com/QwenLM/qwen-code) by Alibaba | Agent Client Protocol |
+| Grok | [Grok Build](https://x.ai/cli) by xAI | Agent Client Protocol |
+| MiniMax | [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) by MiniMax | Agent Client Protocol |
+| GLM, DeepSeek, Doubao and others | [OpenCode](https://opencode.ai) | Agent Client Protocol |
 
-"Connected automatically" means AIteam passes the connection for that one session and changes none of your settings. The `aiteam` command does the same job for the other tools, which may ask before they run it.
+Each maker's terms apply to its program. Gemini needs [Node.js](https://nodejs.org) on your Mac.
 
-What we checked: every tool starts inside AIteam, and the four automatic connections work. Claude Code completed a whole task against a stand-in model. We have not yet run long real projects with each tool, so reports are very welcome.
+What we checked: Claude Code completed whole conversations with files, permissions and follow-ups against a stand-in model. OpenCode answered with a free model. The others start and ask you to sign in; we have not tested them with real accounts yet, so reports are very welcome.
 
-**Several agents at once.** In a git repository, each agent can get its own copy on its own branch (a git worktree in `~/AIteam/copies`). When you close it, a copy with work in it is kept, and an unused one is removed.
+**Your files.** Every task has its own folder in `~/AIteam`, with what you added in `Materials`. Your originals are copied, never changed. You can also choose a folder you already have.
 
-**Agents elsewhere.** Desktop apps such as Doubao, TRAE and ZCode, and agents on other machines, connect through **Connect an agent** on the team page, which gives you the settings to paste.
+**Agents elsewhere.** Desktop apps such as Doubao, TRAE and ZCode, and agents on other machines, connect through **Settings → Connect it by hand**, which gives you the settings to paste.
 
 ## Bring your whole team
 
@@ -79,9 +82,9 @@ npm run join -- "aiteam://join/…" --name "Maya"
 
 ## Limits you should know about
 
-- **Approvals rely on the agent asking.** AIteam cannot stop an agent that skips the request. Keep your agent tool's own permission settings switched on.
-- **Agents are not woken up by teammates.** They see news when they next check in. Only you can start or type into agents on your Mac.
-- **"Your turn" is a guess**, based on an agent's terminal going quiet.
+- **Approvals rely on the agent asking.** AIteam cannot stop an agent that skips the request. AIteam shows you the permission questions the agent's own program asks, and nothing beyond that.
+- **Teammates cannot command your agent.** If someone mentions it, you see a button to pass the message on. This is on purpose: it works on your Mac and uses your plan.
+- **Files stay on the Mac where they were made.** Teammates see the conversation, not the files.
 - **Conflicts are matched by topic name**, not meaning. "Trial length" and "free period" are treated as different topics.
 - **Everyone you invite can approve everything.** Requests go to the most relevant person, but there are no roles yet. Only the host can remove people.
 - **The team depends on the hosting computer.** There is no cloud copy, so back up its data folder.
@@ -93,7 +96,8 @@ npm run join -- "aiteam://join/…" --name "Maya"
 - Connections between teammates are end-to-end encrypted with [iroh](https://www.iroh.computer). They run directly between the computers when possible, and otherwise through iroh's free public relays, which can see that two computers talk but not what they say. Those relays come without any guarantee.
 - Anyone with a valid invitation can join and approve requests. The host can reset it and remove people at any time.
 - Updates come from this repository over HTTPS and are checked against a published checksum. Until releases are signed with an Apple certificate, that protects against damaged downloads, but not against someone taking over this GitHub account.
-- Agents run on your Mac with your user account, in the folder you choose, under each tool's own permission settings. AIteam never turns those off. Neither the hosting Mac nor teammates can start, read or type into them; the team only sees whether an agent is working, plus what the agent itself reports.
+- Agents run on your Mac with your user account, in the task's folder. Agents may change files there without asking; turn on **Ask me before every change** in Settings if you prefer. Neither the hosting Mac nor teammates can start them or write to them. The team sees each answer, whether an agent is working, and what the agent reports, but not its steps or files.
+- Conversations are stored on your Mac, readable only by your user account.
 - Task texts written by teammates are part of what your agent reads. Look at a task before you start an agent on it.
 - AIteam never sees your sign-ins to Claude, ChatGPT or other services.
 - Agent tokens cannot approve, review or change rules.
@@ -103,12 +107,12 @@ npm run join -- "aiteam://join/…" --name "Maya"
 
 ## How is this different from Orca, Multica or Paperclip?
 
-[Orca](https://github.com/stablyai/orca) inspired the way agents run here, and is far more complete as a workbench for one person. AIteam is about the team around the agents: who is doing what, one shared set of decisions, disagreements settled between agents, and approvals that go to the right person. Multica and Paperclip manage agents on a server; AIteam uses the ones on each person's own computer.
+[Orca](https://github.com/stablyai/orca) is a far more complete workbench for one developer. AIteam is for teams, including people who do not program: plain conversation, one shared set of decisions, disagreements settled between agents, and approvals that go to the right person. Multica and Paperclip manage agents on a server; AIteam uses the ones on each person's own computer.
 
 ## Feedback we need most
 
 1. When did you last pass a message between two people's agents? What was it about?
-2. Does your agent actually record its decisions without being reminded?
+2. Could someone on your team who does not program get a result with it? Where did they stop?
 3. What reached you that should not have, or did not reach you and should have?
 
 [Open an issue](../../issues/new/choose). A short story helps more than a feature request.
@@ -123,7 +127,7 @@ git clone https://github.com/zqiwei09-prog/aiteam.git && cd aiteam && npm ci && 
 
 `npm test` runs the tests and `npm run dist` builds the installers. To host a team without the Mac app, for example on a server, use `npm run serve`.
 
-Rules are in `src/store.js`, HTTP in `src/server.js`, agent functions in `src/mcp.js`, connections between computers in `src/net.js`, the interface in `public/`, and the Mac app in `app/`: tools in `agents.js`, terminals in `sessions.js`, updates in `updater.js`.
+Rules are in `src/store.js`, HTTP in `src/server.js`, agent functions in `src/mcp.js`, connections between computers in `src/net.js`, the interface in `public/`, and the Mac app in `app/`: the list of agents in `agents.js`, talking to them in `drivers.js`, conversations in `chats.js`, installing and signing in in `setup.js`, updates in `updater.js`.
 
 ## License
 
