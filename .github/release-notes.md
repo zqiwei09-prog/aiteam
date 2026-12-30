@@ -1,5 +1,7 @@
 AIteam for Mac, an early prototype. Needs macOS 13 (Ventura) or later.
 
+> **中文：** 界面支持中英文切换，新增 DeepSeek、团队资料库（知识库、技能、插件）、语音输入和全新的看板。Apple 芯片请下载 `arm64.dmg`，Intel 芯片请下载 `x64.dmg`。说明见 [README.zh-CN](https://github.com/zqiwei09-prog/aiteam/blob/main/README.zh-CN.md)。
+
 **New in 0.6:** Chinese and English, DeepSeek, a shared library, and speaking instead of typing.
 
 - **Chinese and English.** Switch in Settings or on the first screen. It follows your Mac by default.

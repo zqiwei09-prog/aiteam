@@ -82,3 +82,13 @@ test('news from the team never empties a field somebody is typing in', () => {
     }
   }
 });
+
+test('the list of shortcuts has its own look, apart from the window around it', () => {
+  // A list and the window around it once shared a name, which mixed up their looks.
+  const css = read('public/style.css'), dialogs = [...read('public/dialogs.js').matchAll(/^const DIALOGS = \{(.*)\};$/gm)][0][1];
+  const names = [...dialogs.matchAll(/(?:^|,)\s*'?([\w-]+)'?:/g)].map((m) => m[1]);
+  assert.ok(names.includes('shortcuts') && names.length > 15);
+  assert.doesNotMatch(css, /(^|\n)\.shortcuts\b/);
+  assert.match(read('public/dialogs.js'), /class="keys-list"/);
+  assert.match(css, /\.keys-list \{/);
+});

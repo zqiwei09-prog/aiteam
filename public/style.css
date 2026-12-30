@@ -650,10 +650,10 @@ main .lamp.waiting { background: #f0a020; }
 .found-row .link-title { flex: 1; }
 .found-row small { font-weight: 400; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .file-list { margin-top: 8px; font-size: 13px; color: var(--soft); max-height: 160px; overflow: auto; }
-.shortcuts { display: grid; gap: 4px; }
-.shortcuts > div { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 5px 0; }
-.shortcuts dd { display: flex; gap: 4px; }
-.shortcuts + h3 { margin-top: 6px; }
+.keys-list { display: grid; }
+.keys-list > div { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 3px 0; }
+.keys-list dd { display: flex; align-items: center; gap: 4px; }
+.keys-list + h3 { margin-top: 6px; }
 .dialog:is(.page, .skill, .skill-look, .skill-find) { width: min(700px, calc(100vw - 32px)); }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; align-items: start; }
 .plain-list li { display: flex; align-items: start; gap: 9px; padding: 5px 0; }

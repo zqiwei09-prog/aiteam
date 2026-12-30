@@ -90,7 +90,7 @@ export async function handleRpc(msg, call, tools = TOOLS) {
   switch (method) {
     case 'initialize': return reply({ result: {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'aiteam', version: '0.6.0' }, ...(tools === TOOLS && { instructions: INSTRUCTIONS }) } });
+      capabilities: { tools: {} }, serverInfo: { name: 'aiteam', version: '0.6.1' }, ...(tools === TOOLS && { instructions: INSTRUCTIONS }) } });
     case 'ping': return reply({ result: {} });
     case 'tools/list': return reply({ result: { tools } });
     case 'tools/call': {
