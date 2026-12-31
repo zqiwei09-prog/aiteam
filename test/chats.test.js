@@ -185,7 +185,8 @@ test('teammates do not learn where files lie on this Mac', () => {
   assert.equal(forTeam(`Read ${os.homedir()}/Desktop/x.md`, root), 'Read ~/Desktop/x.md');
   assert.equal(forTeam('Read /Users/somebody/x.md', null), 'Read ~/x.md');
   assert.equal(forTeam('Users/somebody/AIteam/Offer/x.md', null), '~/AIteam/Offer/x.md');
-  assert.equal(forTeam(`${fs.realpathSync(root).slice(1)}/x.md`, root), 'x.md');
+  if (process.platform !== 'win32') assert.equal(forTeam(`${fs.realpathSync(root).slice(1)}/x.md`, root), 'x.md');
+  for (const at of ['C:\\Users\\Zhang San\\x.md', 'C:/Users/Zhang San/x.md', '/c/Users/Zhang San/x.md']) assert.doesNotMatch(forTeam(`Read ${at}`, null), /Zhang|San|Users/, at);
   assert.equal(forTeam('Tell the Users/people', null), 'Tell the ~', 'better too much than too little');
 });
 
