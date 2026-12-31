@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIteam: one workspace for your team and everyone's AI agents</title>
+<meta name="description" content="A free Mac app for teams that work with AI. Describe a task in plain words, see what each person's AI agent did with it, and pass it on with every file and decision attached.">
+<link rel="canonical" href="https://zqiwei09-prog.github.io/aiteam/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="AIteam: one workspace for your team and everyone's AI agents">
+<meta property="og:description" content="Describe a task in plain words, see what each agent did, and pass it on with every file and decision. Free, for Mac.">
+<meta property="og:url" content="https://zqiwei09-prog.github.io/aiteam/">
+<meta property="og:image" content="https://zqiwei09-prog.github.io/aiteam/social-preview.png">
+<meta property="og:image:alt" content="AIteam: one workspace for your team and everyone's AI agents.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#2536be">
+<style>
+:root{color-scheme:light;--blue:#2536be;--deep:#1b2994;--mint:#7bf1d0;--ink:#14183a;--soft:#4d5476;--line:#d9ddf0;--on:#d9deff}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;background:#fff;color:var(--ink);font:17px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
+img,video{display:block;max-width:100%;height:auto}
+h1,h2,h3,p,ul,ol,dl,dd,figure{margin:0;padding:0}
+h1,h2{font-weight:700;letter-spacing:-.024em;line-height:1.06;text-wrap:balance}
+h1{font-size:clamp(38px,4.3vw,58px)}
+h2{font-size:clamp(31px,3.5vw,46px)}
+h3{font-size:19px;line-height:1.35}
+p{text-wrap:pretty;max-width:62ch}
+a{color:inherit;text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--mint);outline-offset:3px;border-radius:6px}
+.white :focus-visible,.white:focus-visible{outline-color:var(--blue)}
+.band{padding:clamp(56px,7vw,112px) max(5vw,20px)}
+.in{max-width:1240px;margin:0 auto}
+.lead{margin-top:20px;font-size:clamp(18px,1.5vw,20px);color:var(--soft)}
+.blue{background:var(--blue);color:#fff}.blue .lead,.blue .small{color:var(--on)}
+.small{font-size:15px;color:var(--soft)}
+
+nav{display:flex;align-items:center;gap:8px 28px;padding:22px 0;font-weight:500;font-size:16px}
+nav a{text-decoration:none;padding:10px 0}nav a:hover{text-decoration:underline}
+nav .logo{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:700;margin-right:auto}
+nav svg{width:34px;height:34px}
+
+.hero{padding-top:0;padding-bottom:0}
+.hero .top{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(32px,4.5vw,72px);align-items:center;padding:clamp(24px,3vw,48px) 0 clamp(56px,7vw,104px)}
+.go{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center;margin-top:32px}
+.btn{display:inline-flex;align-items:center;min-height:52px;padding:0 24px;border-radius:14px;background:#fff;color:var(--blue);font-weight:600;font-size:18px;text-decoration:none}
+.btn:hover{background:var(--mint);color:var(--ink)}
+.white .btn{background:var(--blue);color:#fff}.white .btn:hover{background:var(--deep)}
+.hero .small{margin-top:22px}
+#send{display:none;border:0;font-family:inherit;cursor:pointer}
+.film{border-radius:18px;overflow:hidden;background:var(--ink);box-shadow:0 30px 70px rgb(8 12 60/.42)}
+.film .clip{aspect-ratio:1280/800;overflow:hidden;background:#fff}
+.film video{width:100%;height:auto}
+.film .say{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:76px;padding:12px 14px 12px 22px;font-size:18px;font-weight:600;line-height:1.35}
+.film button{flex:none;width:44px;height:44px;border:0;border-radius:12px;background:#2a3062;color:#fff;cursor:pointer;display:grid;place-items:center}
+.film button:hover{background:#3a4284}
+.film button svg{width:18px;height:18px}
+
+.pairs{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(32px,5vw,80px);align-items:center}
+.pairs svg{width:100%;height:auto;overflow:visible}
+.names{margin-top:28px;font-size:17px;color:var(--soft)}
+
+.board{padding-bottom:0;background:var(--mint);overflow:hidden}.board .lead{color:#1d3a4a}
+.board .words{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px clamp(32px,5vw,80px);align-items:end}
+.board .words .lead{margin:0}
+.board figure{margin-top:clamp(32px,4vw,56px);border-radius:20px 20px 0 0;background:#fff;padding:22px 22px 0;box-shadow:0 -4px 40px rgb(10 60 60/.16);overflow-x:auto}
+.board img{width:100%;min-width:880px}
+
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(48px,6vw,96px)}
+.two>div{display:flex;flex-direction:column}
+.two figure{margin-top:36px;border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:0 18px 44px rgb(20 24 58/.1)}
+.two img{width:100%}
+
+.split{background:var(--ink);color:#fff}.split .lead{color:#bcc3ea}
+.sides{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,80px);margin-top:clamp(36px,4.5vw,64px)}
+.sides .who{display:flex;align-items:center;gap:12px;font-weight:600}
+.sides i{width:22px;height:22px;border:4px solid #fff;border-radius:6px}
+.sides b{display:block;margin:10px 0 8px;font-size:clamp(52px,8vw,112px);line-height:1;letter-spacing:-.045em}
+.sides .lost b{color:#8b93c4}
+.end{display:flex;gap:16px;align-items:flex-start;margin-top:clamp(32px,4vw,52px);padding-top:26px;border-top:3px solid var(--mint);font-size:clamp(19px,1.8vw,23px);line-height:1.45}
+.end p{max-width:60ch}
+
+.install{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(36px,5vw,80px)}
+.get{display:grid;gap:12px;margin-top:30px;justify-items:start}
+.get .btn+.btn{background:none;color:var(--blue);box-shadow:inset 0 0 0 2px var(--blue)}.get .btn+.btn:hover{background:#eef0fb}
+.steps{list-style:none;counter-reset:s}
+.steps li{counter-increment:s;position:relative;padding:0 0 30px 62px}
+.steps li::before{content:counter(s);position:absolute;left:0;top:-5px;width:38px;height:38px;border-radius:50%;background:var(--blue);color:#fff;font-weight:700;display:grid;place-items:center}
+.steps li:not(:last-child)::after{content:"";position:absolute;left:17px;top:41px;bottom:13px;width:4px;border-radius:2px;background:var(--mint)}
+.steps p{margin-top:4px;color:var(--soft)}
+.note{margin-top:28px;padding:18px 20px;border-radius:14px;background:#fff2d4;color:#4d3200}
+
+.facts{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(36px,5vw,80px);border-top:1px solid var(--line);padding-top:clamp(48px,6vw,88px)}
+.facts dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px clamp(28px,3.5vw,52px)}
+dt{font-weight:600;font-size:18px;line-height:1.35}dd{margin-top:6px;color:var(--soft)}
+.limits{margin-top:24px;list-style:none;display:grid;gap:14px}
+.limits li{padding-left:28px;position:relative}
+.limits li::before{content:"";position:absolute;left:2px;top:.5em;width:12px;height:12px;border:3px solid var(--blue);border-radius:4px}
+
+.ask h2{max-width:20ch}
+footer{background:var(--deep);color:var(--on);padding:30px max(5vw,20px);font-size:15px}
+footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;align-items:baseline}
+footer p{flex:1 1 420px}footer a{color:#fff;padding:6px 0}
+
+@media(max-width:940px){
+.hero .top,.pairs,.install,.facts,.board .words,.two{grid-template-columns:minmax(0,1fr)}
+.pairs svg{max-width:560px}
+}
+@media(max-width:620px) and (pointer:coarse){#send{display:inline-flex}#send+.btn{background:none;color:#fff;box-shadow:inset 0 0 0 2px #fff}}
+@media(max-width:620px){
+nav{gap:4px 18px}nav .opt{display:none}
+.facts dl,.sides{grid-template-columns:minmax(0,1fr)}
+.btn{width:100%;justify-content:center}.get{justify-items:stretch}
+.film{margin-inline:-8px}.film .say{font-size:17px;min-height:88px;padding-left:18px}
+.board figure{margin-right:-20px;border-radius:20px 0 0 0;padding:16px 0 0 16px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<header class="blue band hero"><div class="in">
+<nav aria-label="Main">
+<a class="logo" href="#top" id="top"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9.5 10.5C9.5 23 22.5 9 22.5 21.5" fill="none" stroke="#7bf1d0" stroke-width="2.6"/><circle cx="9.5" cy="10.5" r="3.6" fill="#2536be" stroke="#fff" stroke-width="2.4"/><rect x="18.9" y="17.9" width="7.2" height="7.2" rx="2" fill="#2536be" stroke="#fff" stroke-width="2.4"/></svg>AIteam</a>
+<a class="opt" href="#work">What it does</a><a class="opt" href="#questions">Questions</a><a href="#install">Install</a><a href="https://github.com/zqiwei09-prog/aiteam">GitHub</a>
+</nav>
+<div class="top">
+<div>
+<h1>One workspace for your team and everyone’s AI agents.</h1>
+<p class="lead">Describe a task in plain words. See what each person’s AI did with it. Pass it on with every file and decision attached.</p>
+<div class="go"><button type="button" class="btn" id="send">Send this page to my Mac</button><a class="btn" href="#install">Download for Mac</a><a href="#work">See what it does</a></div>
+<p class="small">Free and open source. This is an early version.</p>
+</div>
+<figure class="film" aria-label="A 27-second recording of the built-in demo">
+<div class="clip"><video id="film" src="demo.mp4" poster="poster.jpg" width="1280" height="880" muted loop playsinline preload="metadata"></video></div>
+<figcaption class="say"><span id="say">One task. Three people, each with their own AI agent.</span><button type="button" id="play" aria-label="Play the recording"></button></figcaption>
+</figure>
+</div></div></header>
+
+<main>
+<section class="band white" id="work"><div class="in pairs">
+<div>
+<h2>Everyone brings the AI they already use</h2>
+<p class="lead">An AI agent is an assistant that does the work, not just the talking: it reads your files, writes the draft, checks the numbers. In AIteam, each person connects their own, on their own account. A teammate can ask yours for help, and you decide each time.</p>
+<p class="names">Claude, Codex, Gemini, DeepSeek, Kimi, Qwen, Grok, MiniMax and others.</p>
+</div>
+<svg viewBox="0 0 640 330" role="img" aria-label="Three people, Lin, Maya and Jun, each connected to their own AI agent, Kimi, Codex and Claude, and all of them to one shared task.">
+<g fill="none" stroke="#19b98f" stroke-width="6"><path d="M96 52C200 52 150 52 262 52"/><path d="M96 165C200 165 150 165 262 165"/><path d="M96 278C200 278 150 278 262 278"/></g>
+<g fill="none" stroke="#2536be" stroke-width="6"><path d="M314 52C380 52 372 145 430 150"/><path d="M314 165H430"/><path d="M314 278C380 278 372 185 430 180"/></g>
+<g fill="#fff" stroke="#2536be" stroke-width="7"><circle cx="70" cy="52" r="26"/><circle cx="70" cy="165" r="26"/><circle cx="70" cy="278" r="26"/><rect x="262" y="26" width="52" height="52" rx="14"/><rect x="262" y="139" width="52" height="52" rx="14"/><rect x="262" y="252" width="52" height="52" rx="14"/></g>
+<rect x="430" y="82" width="206" height="166" rx="22" fill="#2536be"/>
+<g font-family="inherit" font-size="20" font-weight="600" fill="#14183a" text-anchor="middle"><text x="70" y="105">Lin</text><text x="70" y="218">Maya</text><text x="70" y="328">Jun</text><text x="288" y="105">Kimi</text><text x="288" y="218">Codex</text><text x="288" y="328">Claude</text></g>
+<g font-family="inherit" fill="#fff"><text x="452" y="126" font-size="21" font-weight="700">Launch the</text><text x="452" y="152" font-size="21" font-weight="700">paid plan</text><text x="452" y="222" font-size="17">3 of 4 steps done</text></g>
+<g><rect x="452" y="176" width="36" height="9" rx="4.500" fill="#7bf1d0"/><rect x="494" y="176" width="36" height="9" rx="4.500" fill="#7bf1d0"/><rect x="536" y="176" width="36" height="9" rx="4.500" fill="#7bf1d0"/><rect x="578" y="176" width="36" height="9" rx="4.500" fill="#6f7de0"/></g>
+</svg>
+</div></section>
+
+<section class="band white board"><div class="in">
+<div class="words"><h2>Everyone uses AI. See what came out.</h2>
+<p class="lead">Every task shows who is on it, which AI is working, how far it is and the latest result. Open one to see each step and every version of the files.</p></div>
+<figure tabindex="0" aria-label="The board, scrollable on small screens"><img src="board.webp" width="1600" height="756" loading="lazy" alt="A board with five columns, from To accept to Done. Cards show the task, the person responsible, the due date and the latest result."></figure>
+</div></section>
+
+<section class="band white"><div class="in two">
+<div><h2>Hand over the job, not a recap of it</h2>
+<p class="lead">Copy to design, design to the account team. The next person gets the goal, the steps so far, the files and the decisions. Their AI reads all of it too.</p>
+<figure><img src="handover.webp" width="1280" height="866" loading="lazy" alt="The handover window: choose who gets the task and add where you are stuck. Everything about the task goes along."></figure></div>
+<div><h2>You get the question, not the transcript</h2>
+<p class="lead">Agents settle what they can between them. What needs you arrives as one question with its context, and every agent on the task sees your answer.</p>
+<figure><img src="question.webp" width="1280" height="567" loading="lazy" alt="An agent asks one question: Should yearly billing be part of this launch? Below it, the reason and a field for your answer."></figure></div>
+</div></section>
+
+<section class="band split"><div class="in">
+<h2>When two agents disagree, you see both reasons</h2>
+<p class="lead">In the built-in demo, two people’s agents plan the same launch. Neither person has to notice the clash.</p>
+<div class="sides">
+<div class="lost"><p class="who"><i></i>Codex, Maya’s agent</p><b>7 days</b><p>“It is the shortest default and limits free usage.”</p></div>
+<div><p class="who"><i></i>Claude, Jun’s agent</p><b>14 days</b><p>“The research shows teams need about a week just to invite everyone.”</p></div>
+</div>
+<div class="end"><p>Codex gives way: it had no data for its choice. If neither agent does within ten minutes, a person decides.</p></div>
+</div></section>
+
+<section class="band white" id="install"><div class="in install">
+<div>
+<h2>Try the demo first. It needs no account.</h2>
+<p class="lead">The demo runs a scripted team, so you can click around before you connect anything.</p>
+<div class="get">
+<a class="btn" id="arm" href="https://github.com/zqiwei09-prog/aiteam/releases/download/v0.6.1/AIteam-0.6.1-arm64.dmg">Mac with an Apple chip</a>
+<a class="btn" id="x64" href="https://github.com/zqiwei09-prog/aiteam/releases/download/v0.6.1/AIteam-0.6.1-x64.dmg">Mac with an Intel chip</a>
+</div>
+<p class="small" style="margin-top:16px">Not sure? Open the Apple menu and choose About This Mac. M1 or later means Apple chip. Needs macOS 13 or later, about 130 MB.</p>
+<p class="note"><strong>On a work computer?</strong> AIteam is not signed with an Apple certificate yet, so your company may block it. Try it on your own Mac, or ask IT first.</p>
+</div>
+<ol class="steps">
+<li><h3>Open the file you downloaded</h3><p>Drag AIteam into the Applications folder.</p></li>
+<li><h3>Open AIteam</h3><p>macOS will stop it the first time, because the app is not signed yet.</p></li>
+<li><h3>Allow it once</h3><p>Go to System Settings, then Privacy &amp; Security. Scroll down and choose Open Anyway.</p></li>
+<li><h3>Choose “Watch the demo first”</h3><p>Three people and their agents launch a paid plan. Your answers are real, and they react to them.</p></li>
+<li><h3>Then add your own AI</h3><p>Pick the one you already use. Set up installs what is missing and opens its sign-in page.</p></li>
+</ol>
+</div></section>
+
+<section class="band white" id="questions" style="padding-top:0"><div class="in facts">
+<div><h2>What it can’t do yet</h2>
+<ul class="limits">
+<li>It runs on Mac only. There is no Windows app.</li>
+<li>Most agents have not been tested with real accounts yet.</li>
+<li>One Mac hosts the team. There is no cloud copy, so back it up.</li>
+<li>An agent works only while its owner’s Mac is on.</li>
+<li>Approvals depend on the agent asking. AIteam can’t stop one that doesn’t.</li>
+</ul></div>
+<dl>
+<div><dt>What does it cost?</dt><dd>AIteam is free. You pay the makers of your AI agents as you do today.</dd></div>
+<div><dt>Do I need to know how to code?</dt><dd>No. You write what you need and add your files. There is no terminal.</dd></div>
+<div><dt>Can we share one Claude or ChatGPT plan?</dt><dd>No. Personal plans are for one person, so everyone brings their own. Sharing an agent with the team needs an API key or a company plan.</dd></div>
+<div><dt>Where is our work kept?</dt><dd>On the Mac that hosts your team. Each agent still sends what it needs to its own maker.</dd></div>
+<div><dt>Do you collect data about us?</dt><dd>The app collects no usage data, and this page sets no cookies.</dd></div>
+<div><dt>Which files can I add?</dt><dd>Anything up to 100 MB each. Your originals are copied, never changed.</dd></div>
+</dl>
+</div></section>
+
+<section class="band blue ask"><div class="in">
+<h2>When did you last carry a message between two people’s AI?</h2>
+<p class="lead">What was it about, and what did it cost you? A short, true story helps us more than a feature request.</p>
+<div class="go"><a class="btn" href="https://github.com/zqiwei09-prog/aiteam/issues/new?template=story.yml">Tell us what happened</a><span class="small">Needs a free GitHub account. Your answer is public.</span></div>
+</div></section>
+</main>
+
+<footer><div class="in">
+<p>AIteam is an independent project, not affiliated with the makers of the agents it runs. Everything shown here is the built-in demo or sample data.</p>
+<a href="https://github.com/zqiwei09-prog/aiteam">Source code</a><a href="https://github.com/zqiwei09-prog/aiteam/blob/main/LICENSE">Apache 2.0 license</a><a href="https://github.com/zqiwei09-prog/aiteam#security">Security</a>
+</div></footer>
+
+<script>
+{
+const $ = (id) => document.getElementById(id), film = $('film'), say = $('say'), play = $('play');
+const cues = [[0, 'One task. Three people, each with their own AI agent.'], [2.6, 'Agents write down what they decide, and why.'], [7.3, 'Two of them disagree on the trial length.'], [9.6, 'One had data, so the other gives way. Nobody relayed a message.'], [14.7, 'What needs a person arrives as one question.'], [18.7, 'The result says what was checked, and what is still open.'], [22.8, 'Hand it on, with every file and decision attached.']];
+const icon = { play: '<svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M4 2l12 7-12 7z"/></svg>', pause: '<svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M4 2h4v14H4zM10 2h4v14h-4z"/></svg>' };
+const show = () => { play.innerHTML = film.paused ? icon.play : icon.pause; play.setAttribute('aria-label', film.paused ? 'Play the recording' : 'Pause the recording'); };
+film.addEventListener('timeupdate', () => { const c = cues.findLast(([t]) => t <= film.currentTime + .1); if (c && say.textContent !== c[1]) say.textContent = c[1]; });
+film.addEventListener('play', show); film.addEventListener('pause', show);
+play.addEventListener('click', () => film.paused ? film.play().catch(show) : film.pause());
+// A phone can't install a Mac app, so it offers to pass the page on instead.
+$('send').addEventListener('click', async () => {
+  const url = location.href.split('#')[0];
+  try { if (navigator.share) await navigator.share({ title: document.title, url }); else { await navigator.clipboard.writeText(url); $('send').textContent = 'Link copied'; } } catch {}
+});
+show();
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) film.play().catch(show);
+// Point the buttons at the newest version. Without an answer they keep the links above, which stay valid.
+fetch('https://api.github.com/repos/zqiwei09-prog/aiteam/releases/latest').then((r) => r.ok ? r.json() : null).then((r) => {
+  for (const [id, end] of [['arm', '-arm64.dmg'], ['x64', '-x64.dmg']]) {
+    const url = r?.assets?.find((a) => a.name.endsWith(end))?.browser_download_url;
+    if (url?.startsWith('https://github.com/zqiwei09-prog/aiteam/releases/download/')) $(id).href = url;
+  }
+}).catch(() => {});
+}
+</script>
+</body>
+</html>
