@@ -1,6 +1,6 @@
 {
   "name": "aiteam",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Your team's coding agents tell each other what they decided, settle what they can, and only interrupt a human when it matters.",
   "type": "module",
   "bin": {

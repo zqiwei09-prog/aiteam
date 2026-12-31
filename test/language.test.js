@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { getLanguage, localized, missed, sentences, setLanguage, t, tError } from '../public/i18n.js';
 import { ZH, ZH_MESSAGES } from '../public/zh.js';
+import { NO_ANSWER, NO_WAY } from '../src/net.js';
 import { isProse, keyOf, scan } from './words.mjs';
 
 const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
@@ -53,6 +54,8 @@ test('messages people can run into exist in Chinese', () => {
     for (const { parts, at } of templates) if (near(at) && isProse(keyOf(parts)) && !(keyOf(parts) in ZH_MESSAGES) && !(keyOf(parts) in ZH)) missing.push(`${file}: ${keyOf(parts)}`);
     for (const s of strings) if (near(s.at) && isProse(s.text) && !/tr\($/.test(s.before) && !(s.text in ZH_MESSAGES) && !(s.text in ZH)) missing.push(`${file}: ${s.text}`);
   }
+  // What goes wrong while joining a team is seen by people who have just installed the app.
+  for (const text of [NO_ANSWER, NO_WAY, 'Cannot reach your team right now. Carry on, but do not take any action that needs approval.']) if (!(text in ZH_MESSAGES)) missing.push(`src/net.js: ${text}`);
   assert.deepEqual(missing.filter((x) => !/Unknown choice|A repeating request|Your team$|Could not /.test(x)), []);
 });
 

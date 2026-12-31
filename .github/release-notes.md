@@ -2,6 +2,10 @@ AIteam for Mac, an early prototype. Needs macOS 13 (Ventura) or later.
 
 > **中文：** 界面支持中英文切换，新增 DeepSeek、团队资料库（知识库、技能、插件）、语音输入和全新的看板。Apple 芯片请下载 `arm64.dmg`，Intel 芯片请下载 `x64.dmg`。说明见 [README.zh-CN](https://github.com/zqiwei09-prog/aiteam/blob/main/README.zh-CN.md)。
 
+**New in 0.6.2: joining a team works from more networks.** Computers in the same network now find each other directly, without the internet. Where only a proxy gets out, as in many offices, AIteam uses the proxy of your Mac. When joining fails, AIteam says whether your network or the other computer is the reason. Both sides need this version, and a new invitation works best.
+
+> **0.6.2 中文：** 更容易加入团队。同一个 Wi-Fi 下直接互连；只能用代理上网的网络会自动走系统代理；失败时会说明是网络问题还是对方电脑没开。两边都要更新到这个版本，并重新发一次邀请。
+
 **New in 0.6:** Chinese and English, DeepSeek, a shared library, and speaking instead of typing.
 
 - **Chinese and English.** Switch in Settings or on the first screen. It follows your Mac by default.

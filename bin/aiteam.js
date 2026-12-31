@@ -97,7 +97,7 @@ async function main() {
     info.reachable ??= false;
     return net;
   };
-  const inviteLink = async (secret) => { return remoteLink((await remote()).id, secret); };
+  const inviteLink = async (secret) => { const open = await remote(); for (let i = 0; i < 25 && !open.reachable; i += 1) await new Promise((r) => setTimeout(r, 200)); return remoteLink(open.id, secret, open.hint()); };
   const server = createServer(store, { info, inviteLink: demo ? undefined : inviteLink });
   const actual = await listen(server, port, opt.host);
   const local = `http://${['127.0.0.1', '0.0.0.0', '::'].includes(opt.host) ? 'localhost' : opt.host}:${actual}`;

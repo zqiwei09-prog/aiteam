@@ -1,20 +1,26 @@
-// Connects teams across the internet with iroh: direct and end-to-end encrypted when possible,
-// through a public relay otherwise. The relay cannot read the traffic.
+// Connects teams with iroh, always encrypted from end to end: straight from computer to computer when possible, first of
+// all inside one network, and otherwise through a public relay, which cannot read the traffic.
+import { createHash } from 'node:crypto';
 import { Duplex } from 'node:stream';
 import http from 'node:http';
 import https from 'node:https';
+import os from 'node:os';
+import { proxyFromEnv, relaysThrough } from './proxy.js';
 import { serveInterface } from './server.js';
 
 const PROTOCOL = new TextEncoder().encode('aiteam/1');
 const CHUNK = 64 * 1024;
-const CONNECT_MS = 45_000;
+const CONNECT_MS = 55_000;
 // Reaching a far-away relay can take over 3 seconds. iroh drops what it could not send by then and waits
 // longer each time before it sends again, so one attempt alone can stall. A fresh one gets through at once.
 const RETRY_MS = 3_000;
 const TRIES_PER_ENDPOINT = 5; // now and then an endpoint never reaches any relay; a new one usually does
+const PROXY_AFTER_MS = 2_500; // the straight way is better, so it gets a head start
 const RESTART_MS = 13_000; // the same for a host. Doubles each time, so a slow network still gets its chance
 const PATIENCE_MS = 10_000; // how long a request waits for a broken connection to come back
-const NO_ANSWER = 'The computer that hosts this team did not answer. Ask your teammate to open AIteam, then try again.';
+const LEARN_MS = 8_000; // by then both computers know all their addresses
+export const NO_ANSWER = 'The computer that hosts this team did not answer. Ask your teammate to open AIteam, then try again.';
+export const NO_WAY = 'This network does not let AIteam through to your team. Use the same Wi-Fi as the teammate who invited you, or another network such as your phone’s hotspot, then try again.';
 
 const within = (promise, ms, message) => {
   let timer;
@@ -23,16 +29,37 @@ const within = (promise, ms, message) => {
 
 // ---- invitation links ------------------------------------------------------
 
-/** A link holds the host's public key (32 bytes) and the invitation secret (16 bytes). */
-export const remoteLink = (nodeId, secret) => `aiteam://join/${Buffer.concat([Buffer.from(nodeId, 'hex'), Buffer.from(secret, 'hex')]).toString('base64url')}`;
+const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+const isLocal = (address) => { const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})$/.exec(address); return Boolean(m) && m.slice(1, 5).every((n) => n < 256) && m[5] > 0 && m[5] < 65536 && PRIVATE.test(address); };
+
+/**
+ * A link holds the host's public key (32 bytes) and the invitation secret (16 bytes). After a dot follows where to find
+ * the host first: its addresses inside its own network and its relay. Versions before 0.6.2 ignore that part.
+ */
+export function remoteLink(nodeId, secret, { relay, addresses = [] } = {}) {
+  const link = `aiteam://join/${Buffer.concat([Buffer.from(nodeId, 'hex'), Buffer.from(secret, 'hex')]).toString('base64url')}`;
+  const near = addresses.filter(isLocal).slice(0, 4);
+  if (!relay && !near.length) return link;
+  const spots = near.map((a) => { const [ip, port] = a.split(':'); return Buffer.from([...ip.split('.').map(Number), port >> 8, port & 255]); });
+  return `${link}.${Buffer.concat([Buffer.from([near.length]), ...spots, Buffer.from(relay ? new URL(relay).host : '')]).toString('base64url')}`;
+}
+/** Only what an invitation may say: addresses inside a private network, and the name of a relay. */
+function readHint(code) {
+  const b = Buffer.from(code, 'base64url'), count = b[0], from = 1 + count * 6;
+  if (!b.length || count > 4 || b.length < from) return null;
+  const addresses = Array.from({ length: count }, (_, n) => { const a = b.subarray(1 + n * 6, 7 + n * 6); return `${[...a.subarray(0, 4)].join('.')}:${a.readUInt16BE(4)}`; }).filter(isLocal);
+  const host = b.subarray(from).toString();
+  return { addresses, ...(/^[a-z0-9-]+(\.[a-z0-9-]+)+\.?$/i.test(host) && { relay: `https://${host}/` }) };
+}
 
 /** Reads an invitation: an aiteam:// link, its bare code, or an http(s) link to a server. Finds it inside a longer message too. */
 export function parseInvite(input) {
   const words = String(input ?? '').trim();
-  const code = /(?:aiteam:\/\/join\/|^)([A-Za-z0-9_-]{64})(?![A-Za-z0-9_-])/.exec(words)?.[1];
+  const [, code, more] = /(?:aiteam:\/\/join\/|^)([A-Za-z0-9_-]{64})(?:\.([A-Za-z0-9_-]{2,}))?(?![A-Za-z0-9_-])/.exec(words) ?? [];
   if (code) {
     const bytes = Buffer.from(code, 'base64url');
-    return { node: bytes.subarray(0, 32).toString('hex'), secret: bytes.subarray(32).toString('hex') };
+    const hint = more && readHint(more);
+    return { node: bytes.subarray(0, 32).toString('hex'), secret: bytes.subarray(32).toString('hex'), ...(hint && { hint }) };
   }
   const link = /https?:\/\/[^\s]+/.exec(words)?.[0];
   if (!link || !URL.canParse(link)) return null;
@@ -44,11 +71,20 @@ export function parseInvite(input) {
 
 // ---- encrypted connections -------------------------------------------------
 
-async function endpoint(key, alpns = []) {
-  let iroh;
-  try { iroh = (await import('@number0/iroh')).default; } catch { throw new Error('Remote connections are not available on this computer.'); }
-  return { iroh, end: await iroh.Endpoint.bind({ secretKey: key && new Uint8Array(key), alpns }) };
+async function library() {
+  try { return (await import('@number0/iroh')).default; } catch { throw new Error('Remote connections are not available on this computer.'); }
 }
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The ways out of this network: the straight one, and one through the proxy if there is one. */
+async function waysOut(iroh, proxy, relay) {
+  const relays = [...new Set([...iroh.RelayMode.defaultMode().relayMap().urls(), ...(relay ? [relay] : [])])];
+  const plain = { relays, name: (url) => url, real: (url) => url, open: (o) => iroh.Endpoint.bind(o), close() {} };
+  if (!proxy) return [plain];
+  const via = await relaysThrough(proxy, relays);
+  return [plain, { proxied: true, relays, name: (url) => via.urls.get(url), real: (url) => relays.find((r) => via.urls.get(r) === url) ?? null, open: (o) => iroh.Endpoint.bind(o, iroh.RelayMode.customFromUrls([...via.urls.values()])), close: via.close }];
+}
+const reaches = (end) => { try { return end.homeRelayStatus().some((r) => r.isConnected); } catch { return false; } };
 
 /** Makes one encrypted stream look like a normal network socket, so Node's HTTP code can use it. */
 class Socket extends Duplex {
@@ -77,12 +113,19 @@ class Socket extends Duplex {
   unref() { return this; }
 }
 
+/** This computer's addresses inside its own network. Those of tunnels and virtual machines lead nowhere for others. */
+const ownAddresses = () => Object.entries(os.networkInterfaces()).filter(([name]) => !/^(utun|tun|tap|bridge|vmnet|docker|br-|veth|llw|awdl)/.test(name)).flatMap(([, list]) => list).filter((a) => a.family === 'IPv4' && !a.internal && PRIVATE.test(a.address)).map((a) => a.address);
+/** The same port at every start, so an invitation still leads here after a restart. */
+const portFor = (key) => 40_000 + (createHash('sha256').update(key).digest().readUInt16BE(0) % 20_000);
+
 /**
  * Lets teammates anywhere reach this team's server. `key` is 32 secret bytes that keep the address stable.
- * Keeps itself reachable: when the relay stays out of reach, it starts over. `onChange` hears about both.
+ * Keeps itself reachable: when the relay stays out of reach, it starts over, by turns through the proxy if there is one.
+ * `onChange` hears about both. `proxy` finds out which proxy this computer uses at the moment.
  */
-export async function openToTeam(server, key, onChange = () => {}) {
-  let end, reachable = false, closed = false, downSince = Date.now(), patience = RESTART_MS;
+export async function openToTeam(server, key, onChange = () => {}, { proxy = async () => proxyFromEnv() } = {}) {
+  const iroh = await library();
+  let end, ways = [], way, turn = 0, reachable = false, closed = false, downSince = Date.now(), patience = RESTART_MS;
 
   async function serve(incoming) {
     const connection = await (await incoming.accept()).connect();
@@ -93,7 +136,14 @@ export async function openToTeam(server, key, onChange = () => {}) {
     }
   }
   async function open() {
-    const mine = (await endpoint(key, [PROTOCOL])).end;
+    // The old one lets go of the port first.
+    if (end) await within(end.close(), 3000, 'slow').catch(() => {});
+    for (const w of ways) w.close();
+    ways = await waysOut(iroh, await proxy().catch(() => null));
+    way = ways[turn % ways.length];
+    turn += 1;
+    const options = { secretKey: new Uint8Array(key), alpns: [PROTOCOL] };
+    const mine = await way.open({ ...options, bindAddr: `0.0.0.0:${portFor(key)}` }).catch(() => way.open(options));
     end = mine;
     downSince = Date.now();
     (async () => {
@@ -105,17 +155,16 @@ export async function openToTeam(server, key, onChange = () => {}) {
     })().catch(() => {});
   }
   async function look() {
-    const now = end.homeRelayStatus().some((r) => r.isConnected);
+    const now = reaches(end);
     if (now !== reachable) { reachable = now; onChange(reachable); }
     if (now) { downSince = Date.now(); patience = RESTART_MS; } else if (Date.now() - downSince > patience) {
       patience = Math.min(patience * 2, 120_000);
-      const old = end;
       await open();
-      await old.close().catch(() => {});
     }
   }
 
   await open();
+  const id = end.id().toString();
   let looking = false;
   const timer = setInterval(() => {
     if (looking || closed) return;
@@ -124,16 +173,26 @@ export async function openToTeam(server, key, onChange = () => {}) {
   }, 1000);
   timer.unref();
   return {
-    id: end.id().toString(),
+    id,
     get reachable() { return reachable; },
+    /** Where teammates should look first. */
+    hint() {
+      const port = /:(\d+)$/.exec(end.boundSockets().find((s) => !s.startsWith('[')) ?? '')?.[1];
+      return { relay: way.real(end.addr().relayUrl()) ?? undefined, addresses: port ? ownAddresses().map((ip) => `${ip}:${port}`) : [] };
+    },
     networkChange: () => end.networkChange(),
-    close: () => { closed = true; clearInterval(timer); return end.close(); },
+    close: async () => { closed = true; clearInterval(timer); await end.close(); for (const w of ways) w.close(); },
   };
 }
 
-/** Opens sockets to a team hosted elsewhere, reconnecting when needed. */
+/**
+ * Opens sockets to a team hosted elsewhere, reconnecting when needed. `hint` says where the host was found before, and
+ * `onHint` hears when that changed.
+ */
 export class Dialer {
-  constructor(node) { this.node = node; this.connection = null; this.pending = null; }
+  constructor(node, { hint, proxy = async () => proxyFromEnv(), onHint = () => {} } = {}) {
+    Object.assign(this, { node, hint: { addresses: [], ...hint }, proxy, onHint, connection: null, pending: null, ways: [], through: undefined });
+  }
 
   async connect() {
     if (this.connection) return this.connection;
@@ -141,38 +200,69 @@ export class Dialer {
     return this.pending;
   }
 
+  /** Tries every way at the same time, again and again. The first one that gets through wins. */
   async dial() {
-    this.net ??= await endpoint();
-    const { iroh } = this.net;
-    // Normally iroh's directory says which relay the host uses. The directory can be out of date or blocked,
-    // so every other attempt also knocks at one of the few public relays directly.
+    this.iroh ??= await library();
+    const { iroh } = this;
+    const proxy = await this.proxy().catch(() => null);
+    if (!this.ways.length || !same(proxy, this.through)) {
+      await this.drop();
+      this.ways = await waysOut(iroh, proxy, this.hint.relay);
+      this.through = proxy;
+    }
     const id = iroh.EndpointId.fromString(this.node);
-    const relays = iroh.RelayMode.defaultMode().relayMap().urls();
-    const retired = [];
-    let tries = 0, connection = null, timer;
-    const attempt = async () => {
-      const n = tries;
-      tries += 1;
-      if (n > 0 && n % TRIES_PER_ENDPOINT === 0) { retired.push(this.net.end); this.net = await endpoint(); }
-      const relay = n % 2 ? relays[((n - 1) / 2) % relays.length] : undefined;
-      const { end } = this.net;
-      const made = await end.connect(new iroh.EndpointAddr(id, relay), PROTOCOL);
-      if (connection) return made.close(0n, new Uint8Array()); // another attempt was faster
+    const retired = [], timers = [];
+    let connection = null, metRelay = false, over = false;
+
+    const call = async (way, end, relay) => {
+      const made = await end.connect(new iroh.EndpointAddr(id, relay && way.name(relay), way.proxied ? undefined : this.hint.addresses), PROTOCOL);
+      if (connection || over) { made.close(0n, new Uint8Array()); return null; } // another one was faster
       connection = made;
-      return end;
+      return { way, end };
+    };
+    const round = async (way, n, won) => {
+      if (n > 0 && n % TRIES_PER_ENDPOINT === 0 && way.end) { retired.push(way.end); way.end = null; }
+      const end = way.end ?? await (way.opening ??= way.open({}).then((e) => { way.end = e; return e; }).finally(() => { way.opening = null; }));
+      if (over) return;
+      // Normally the invitation or iroh's directory says which relay the host uses. Either can be out of date or
+      // blocked, so the second round also knocks at each of the few public relays.
+      const first = this.hint.relay;
+      const targets = n % TRIES_PER_ENDPOINT === 1 ? [undefined, ...way.relays] : [first];
+      for (const relay of targets) call(way, end, relay).then((r) => r && won(r), () => {});
     };
     try {
       const winner = await within(new Promise((resolve) => {
-        const start = () => attempt().then((end) => end && resolve(end), () => {});
-        timer = setInterval(start, RETRY_MS);
-        start();
+        const order = [...this.ways].sort((a, b) => Boolean(b.last) - Boolean(a.last));
+        order.forEach((way, i) => {
+          let n = 0;
+          const go = () => { round(way, n, resolve).catch(() => {}); n += 1; };
+          timers.push(setTimeout(() => { go(); timers.push(setInterval(go, RETRY_MS)); }, i * PROXY_AFTER_MS));
+        });
+        timers.push(setInterval(() => { metRelay ||= this.ways.some((w) => w.end && reaches(w.end)); }, 500));
       }), CONNECT_MS, NO_ANSWER);
-      for (const end of [...retired, this.net.end]) if (end !== winner) end.close().catch(() => {});
-      this.net = { iroh, end: winner };
-    } finally { clearInterval(timer); }
+      for (const way of this.ways) { way.last = way === winner.way; if (way.end && way.end !== winner.end) { retired.push(way.end); way.end = null; } }
+      if (winner.way.end !== winner.end) { winner.way.end = winner.end; }
+      for (const end of retired) if (end !== winner.end) end.close().catch(() => {});
+      this.learn(winner, connection, id);
+    } catch (err) {
+      for (const end of retired) end.close().catch(() => {});
+      // Whose fault it is makes a difference: only one of the two can do something about it.
+      throw err.message === NO_ANSWER && !metRelay ? new Error(NO_WAY) : err;
+    } finally { over = true; for (const t of timers) { clearTimeout(t); clearInterval(t); } }
     this.connection = connection;
     connection.closed().catch(() => {}).then(() => { if (this.connection === connection) this.connection = null; });
     return connection;
+  }
+
+  /** Remembers where the host is, for the next time. */
+  learn({ way, end }, connection, id) {
+    setTimeout(async () => {
+      if (this.connection !== connection) return;
+      const now = await end.remoteAddr(id).catch(() => null);
+      const near = (now?.directAddresses() ?? []).filter(isLocal).slice(0, 4);
+      const next = { relay: way.real(now?.relayUrl()) || this.hint.relay, addresses: near.length ? near : this.hint.addresses };
+      if (!same(next, { relay: this.hint.relay, addresses: this.hint.addresses })) { this.hint = next; this.onHint(next); }
+    }, LEARN_MS).unref();
   }
 
   async socket() {
@@ -189,8 +279,9 @@ export class Dialer {
     return path ? (path.isRelay ? 'relay' : 'direct') : null;
   }
 
-  networkChange() { this.net?.end.networkChange().catch(() => {}); }
-  async close() { await this.net?.end.close(); }
+  networkChange() { for (const w of this.ways) w.end?.networkChange().catch(() => {}); }
+  async drop() { for (const w of this.ways) { await w.end?.close().catch(() => {}); w.close(); } this.ways = []; }
+  async close() { await this.drop(); }
 }
 
 // ---- the local address of a team hosted elsewhere --------------------------
@@ -209,7 +300,7 @@ async function forward(team, dialer, { method, path, headers }) {
  * Serves AIteam on this computer for a team hosted elsewhere. The window and this computer's agents
  * both use this address, so it stays the same wherever the host moves.
  */
-export function createGateway(team, dialer = team.node ? new Dialer(team.node) : null) {
+export function createGateway(team, dialer = team.node ? new Dialer(team.node, { hint: team.hint }) : null) {
   const server = http.createServer(async (req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
     if (pathname !== '/mcp' && !pathname.startsWith('/api/')) return serveInterface(req, res);
@@ -241,9 +332,9 @@ export function createGateway(team, dialer = team.node ? new Dialer(team.node) :
 }
 
 /** Accepts an invitation. Returns the new member's token, the team's name and the open connection, for createGateway to keep using. */
-export async function joinTeam(invite, name) {
-  const team = invite.node ? { node: invite.node } : { url: invite.url };
-  const dialer = team.node ? new Dialer(team.node) : null;
+export async function joinTeam(invite, name, options = {}) {
+  const team = invite.node ? { node: invite.node, ...(invite.hint && { hint: invite.hint }) } : { url: invite.url };
+  const dialer = team.node ? new Dialer(team.node, { ...options, hint: invite.hint }) : null;
   try {
     await dialer?.connect();
     const body = JSON.stringify({ secret: invite.secret, name });

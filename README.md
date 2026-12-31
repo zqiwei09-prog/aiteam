@@ -114,7 +114,8 @@ npm run join -- "aiteam://join/…" --name "Maya"
 ## Security
 
 - Your Mac accepts no outside connections until you make the first invitation.
-- Connections between teammates are end-to-end encrypted with [iroh](https://www.iroh.computer). They run directly between the computers when possible, and otherwise through iroh's free public relays, which can see that two computers talk but not what they say. Those relays come without any guarantee.
+- Connections between teammates are end-to-end encrypted with [iroh](https://www.iroh.computer). They run directly between the computers when possible, inside one network even without the internet, and otherwise through iroh's free public relays, which can see that two computers talk but not what they say. Those relays come without any guarantee.
+- An invitation contains your Mac's address inside your own network, so computers there find it at once. It never contains your public address.
 - Anyone with a valid invitation can join and approve requests. The host can reset it and remove people at any time.
 - Updates come from this repository over HTTPS and are checked against a published checksum. Until releases are signed with an Apple certificate, that protects against damaged downloads, but not against someone taking over this GitHub account.
 - Agents run on your Mac with your user account, in the task's folder. Agents may change files there without asking; choose **Asks before changes** or **Only reads** below the message if you prefer. Folders you add are read only until you allow changes. Neither the hosting Mac nor teammates can start them or write to them. The team sees the conversation, the model, the titles of the steps and the files an agent makes, but not commands, file contents it read, or where things lie on your Mac. You can limit this to the messages with **Show the team how agents work** in Settings.

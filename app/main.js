@@ -8,7 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/store.js';
 import { createServer } from '../src/server.js';
-import { createGateway, joinTeam, openToTeam, parseInvite, remoteLink } from '../src/net.js';
+import { createGateway, Dialer, joinTeam, openToTeam, parseInvite, remoteLink } from '../src/net.js';
+import { parseProxy } from '../src/proxy.js';
 import { runDemo } from '../src/demo.js';
 import { lanAddress, parseTeamLink } from './links.js';
 import { RELEASES, Updater } from './updater.js';
@@ -97,18 +98,25 @@ async function openRemote() {
   if (net) return net;
   if (!fs.existsSync(networkKeyFile)) fs.writeFileSync(networkKeyFile, randomBytes(32), { mode: 0o600 });
   const target = { emit: (...args) => server.emit(...args) }; // the server is replaced when sharing changes
-  net = openToTeam(target, fs.readFileSync(networkKeyFile), (reachable) => { info.reachable = reachable; store.emit('presence'); });
+  net = openToTeam(target, fs.readFileSync(networkKeyFile), (reachable) => { info.reachable = reachable; store.emit('presence'); }, { proxy: macProxy });
   info.reachable = false;
   return net;
 }
 async function inviteLink(secret) {
-  const { id } = await openRemote();
+  const open = await openRemote();
   save({ remote: true });
   keepAwake();
-  return remoteLink(id, secret);
+  // The relay belongs into the invitation, and finding it takes a moment after the start.
+  for (let i = 0; i < 25 && !open.reachable; i += 1) await new Promise((r) => setTimeout(r, 200));
+  return remoteLink(open.id, secret, open.hint());
 }
 
-async function startGateway(team, dialer) {
+/** The proxy of this Mac at the moment, for networks that let nothing else out. */
+async function macProxy() { return parseProxy(await session.defaultSession.resolveProxy('https://use1-1.relay.n0.iroh.link/')); }
+
+async function startGateway(team, dialer = team.node ? new Dialer(team.node, { hint: team.hint, proxy: macProxy }) : undefined) {
+  // Where the host was found last is remembered, so the next start finds it at once.
+  if (dialer) dialer.onHint = (hint) => save({ teams: settings.teams.map((t) => (t.key === team.key ? { ...t, hint } : t)) });
   const gateway = createGateway(team, dialer);
   const port = await listen(gateway, team.port);
   gateways.set(team.key, gateway);
@@ -157,7 +165,7 @@ const ACTIONS = {
     const invite = parseInvite(link);
     if (!invite) throw new Error('This does not contain an invitation. Copy the whole message your teammate sent and paste it here.');
     if (invite.node && (await net)?.id === invite.node) throw new Error('This invitation is for the team on this Mac, which you are already in.');
-    const { team, dialer } = await joinTeam(invite, name);
+    const { team, dialer } = await joinTeam(invite, name, { proxy: macProxy });
     // Coming back to a team keeps its address, so agents that are set up already still find it.
     const old = settings.teams.find((t) => (team.node ? t.node === team.node : t.url === team.url));
     if (old && gateways.has(old.key)) { await stop(gateways.get(old.key)); gateways.delete(old.key); }
