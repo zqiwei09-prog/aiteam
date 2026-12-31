@@ -99,7 +99,7 @@ Choose **Invite people** and send the invitation privately. Everyone uses the sa
 
 One Mac hosts the team, and the others connect to it. While that Mac is asleep or offline, teammates see that and reconnect by themselves when it returns. For an always-on team, host it on a computer that stays awake; Settings can keep a Mac awake.
 
-**Several computers of your own.** You do not need an account. On the computer you already use, open **Settings → Add another computer** and send yourself the link. On the other one, choose **I already use AIteam** and paste it. You are the same person there, with the same tasks and inbox. The link works once, for ten minutes, and whoever opens it acts as you, so do not pass it on. A lost computer can be removed in Settings. Conversations with agents, their sign-ins and API keys stay on each computer.
+**Several computers of your own.** You do not need an account. On the computer you already use, open **Settings → Add another computer** and send yourself the link. On the other one, choose **I already use AIteam on another computer** and paste it. You are the same person there, with the same tasks and inbox. The link works once, for ten minutes, and whoever opens it acts as you, so do not pass it on. A lost computer can be removed in Settings. Conversations with agents, their sign-ins and API keys stay on each computer.
 
 Teammates on Linux can join from the [source code](#build-it-yourself) with Node.js. This route has not been tested there yet:
 
