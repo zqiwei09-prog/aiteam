@@ -26,7 +26,7 @@ export function forTeam(title, root) {
   let out = title;
   // Some programs leave out the first slash of a path.
   const cut = (dir, to) => { for (const d of [dir, dir.replaceAll('\\', '/'), ...(dir[0] === '/' ? [dir.slice(1)] : [])]) out = out.replaceAll(d, to); };
-  for (const dir of [root && fs.realpathSync(root), root].filter(Boolean)) { cut(`${dir}${path.sep}`, ''); cut(dir, 'the task folder'); }
+  for (const dir of [root && fs.realpathSync(root), root].filter(Boolean)) { for (const end of new Set([path.sep, '/'])) cut(`${dir}${end}`, ''); cut(dir, 'the task folder'); }
   cut(os.homedir(), '~');
   return out.replace(/(?:\b[A-Za-z]:|\/[a-z](?=\/))[\\/]+Users[\\/]+[^\\/:*?"<>|\n]+/gi, '~').replace(/(^|[^\w~])\/?Users\/[^/\s]+/g, '$1~').replace(/\/?(?:private\/)?var\/folders\/\S+?\/T\//g, '');
 }

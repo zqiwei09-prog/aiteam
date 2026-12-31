@@ -20,6 +20,7 @@ import { call, download, uploadLoose } from './team.js';
 import { LocalLibrary } from './library.js';
 import { textOf } from './extract.js';
 import { Voice } from './voice.js';
+import { LocalVoice } from './voice-local.js';
 import { Setup } from './setup.js';
 import { WINDOWS, computerName, opensSafely, replaceFile } from './platform.js';
 import { setLanguage, setPlatform, t as tr, tError } from '../public/i18n.js';
@@ -44,6 +45,8 @@ let waiting = 0, quitting = false, pageReady = false, pendingInvite = null;
 const gateways = new Map();
 const info = { app: true, demo: false, version: app.getVersion() };
 const local = {};
+/** Small programs of our own for what only macOS can do. See native/. */
+const helper = (name) => (app.isPackaged ? path.join(process.resourcesPath, name) : path.join(root, 'build', 'native', name));
 
 function save(changes) {
   settings = { ...settings, ...changes };
@@ -321,14 +324,19 @@ const ACTIONS = {
       if (bytes.length > 50_000_000) throw new Error('Documents can have at most 50 MB.');
       const { hash } = await uploadLoose(team, bytes, path.basename(at));
       const name = path.basename(at);
-      added.push(await call(team, 'human', 'page-save', { title: await freeTitle(path.parse(name).name), text: await textOf(at), file: { hash, name, size: bytes.length } }));
+      added.push(await call(team, 'human', 'page-save', { title: await freeTitle(path.parse(name).name), text: await textOf(at, { reader: helper('aiteam-read') }), file: { hash, name, size: bytes.length } }));
     }
     return added;
   },
-  async lookAt({ hash, name }) {
-    const at = path.join(dataDir, 'shared', String(hash).replace(/[^0-9a-f]/g, ''), path.basename(String(name)));
-    if (!fs.existsSync(at)) await download(chats.team(), String(hash), at);
-    look(at);
+  lookAt: async (file) => look(await documentOf(file)),
+  /** For documents whose text could not be read when they were added, for example by an older version. */
+  async readAgain(id) {
+    const page = library.state(chats.team().key)?.pages.find((p) => p.id === String(id));
+    if (!page?.file) throw new Error('This document is no longer there.');
+    const text = await textOf(await documentOf(page.file), { reader: helper('aiteam-read') });
+    if (!text) return false;
+    await call(chats.team(), 'human', 'page-save', { id: page.id, title: page.title, text });
+    return true;
   },
 
   // Requests that repeat.
@@ -340,9 +348,13 @@ const ACTIONS = {
   voiceLanguages: async () => (voice.available ? voice.languages() : []),
   startVoice: (language) => voice.start(String(language)),
   stopVoice: () => voice.stop(),
+  // On Windows, the recognition is AIteam's own and is downloaded the first time.
+  voiceModel: () => ({ ready: voice.ready ?? true, size: voice.size ?? 0 }),
+  loadVoice: () => voice.download?.(),
+  cancelVoice: () => voice.cancel?.(),
   /** macOS's own dictation types into whatever has the focus. It is the way out when AIteam may not listen itself. */
   systemDictation: () => { Menu.sendActionToFirstResponder('startDictation:'); },
-  openPrivacy: (what) => shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${what === 'speech' ? 'Privacy_SpeechRecognition' : 'Privacy_Microphone'}`),
+  openPrivacy: (what) => shell.openExternal(WINDOWS ? 'ms-settings:privacy-microphone' : `x-apple.systempreferences:com.apple.preference.security?${what === 'speech' ? 'Privacy_SpeechRecognition' : 'Privacy_Microphone'}`),
   language(next) { if (next !== undefined) { save({ language: ['zh', 'en'].includes(next) ? next : null }); setLanguage(language()); local.language = language(); buildMenus(); } return { chosen: settings.language, now: language() }; },
   groups(list) {
     if (Array.isArray(list)) save({ groups: list.slice(0, 20).map((g) => ({ id: String(g.id), name: String(g.name).slice(0, 40), relay: Boolean(g.relay), members: g.members.filter((m) => AGENTS.some((a) => a.id === m.tool)).slice(0, 6).map((m) => ({ tool: m.tool, role: String(m.role ?? '').slice(0, 500) })) })) });
@@ -396,6 +408,12 @@ let pickedFolder = null;
 const placeIds = new Map(); // folders, which the page also knows only by a name of ours
 function offerPlace(at) { const id = [...placeIds].find(([, p]) => p === at)?.[0] ?? randomUUID(); placeIds.set(id, at); return { id, name: path.basename(at), path: at.replace(os.homedir(), '~') }; }
 const resolvePlaces = (list) => list.map((p) => ({ path: placeIds.get(p.id), write: Boolean(p.write) })).filter((p) => p.path);
+/** A document of the library, kept by its content. */
+async function documentOf({ hash, name }) {
+  const at = path.join(dataDir, 'shared', String(hash).replace(/[^0-9a-f]/g, ''), path.basename(String(name)));
+  if (!fs.existsSync(at)) await download(chats.team(), String(hash), at);
+  return at;
+}
 async function freeTitle(title) { const taken = new Set((library.state(chats.team().key)?.pages ?? []).map((p) => p.title.toLowerCase())); for (let n = 1; ; n += 1) { const t = n === 1 ? title : `${title} ${n}`; if (!taken.has(t.toLowerCase())) return t.slice(0, 160); } }
 function offer(at) {
   const id = randomUUID();
@@ -433,6 +451,7 @@ ipcMain.handle('aiteam', async (event, name, value) => {
 });
 ipcMain.on('type', (event, id, data) => { if (ours(event.senderFrame) && typeof data === 'string') setup.type(id, data); });
 ipcMain.on('size', (event, id, cols, rows) => { if (ours(event.senderFrame)) setup.size(id, Number(cols), Number(rows)); });
+ipcMain.on('sound', (event, bytes) => { if (ours(event.senderFrame) && bytes instanceof ArrayBuffer) voice.hear?.(bytes); });
 ipcMain.on('ready', (event) => {
   if (!ours(event.senderFrame)) return;
   pageReady = true;
@@ -461,7 +480,8 @@ function newWindow(options, webPreferences) {
     if (url.startsWith('https://')) shell.openExternal(url);
     return { action: 'deny' };
   });
-  w.webContents.session.setPermissionRequestHandler((_, permission, allow) => allow(permission === 'clipboard-sanitized-write'));
+  // The microphone is only for our own window, and only where AIteam listens itself. macOS has a program of its own for it.
+  w.webContents.session.setPermissionRequestHandler((asking, permission, allow, about) => allow(permission === 'clipboard-sanitized-write' || (permission === 'media' && process.platform !== 'darwin' && asking === win?.webContents && about.isMainFrame && about.mediaTypes?.every((x) => x === 'audio'))));
   return w;
 }
 
@@ -567,7 +587,7 @@ function startAgents() {
   const send = (name) => (value) => { if (win && !win.isDestroyed()) win.webContents.send(name, value); };
   setup = new Setup({ proxy: proxyVariables, keys });
   library = new LocalLibrary({ dir: path.join(dataDir, 'library'), state: (key) => runner.lines.get(key)?.state, memory: { load: () => settings, save }, keys, fetch: (...args) => session.fromPartition('updates').fetch(...args) });
-  voice = new Voice(app.isPackaged ? path.join(process.resourcesPath, 'aiteam-voice') : path.join(root, 'build', 'native', 'aiteam-voice'));
+  voice = process.platform === 'darwin' ? new Voice(helper('aiteam-voice')) : new LocalVoice({ dir: path.join(dataDir, 'speech'), fetch: (...args) => session.fromPartition('updates').fetch(...args), china: () => language() === 'zh' });
   voice.on('voice', send('voice'));
   setup.on('job', send('job'));
   setup.on('screen', (id, data) => send('screen')({ id, data }));

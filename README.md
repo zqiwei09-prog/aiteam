@@ -25,7 +25,7 @@ In AIteam everyone brings their own agents (Claude, Codex, DeepSeek, Gemini, Kim
 1. Download the file ending in **win-x64.exe** from [Releases](../../releases/latest).
 2. Open it. It installs for your own account and starts by itself. The prototype is not signed, so Windows may show a blue notice: choose **More info**, then **Run anyway**.
 
-The Windows version is new. It has everything except speaking instead of typing, and it cannot read the text inside PDF files for the knowledge base yet.
+The Windows version is new. For speaking instead of typing, it downloads its speech recognition once, about 240 MB: [SenseVoice](https://github.com/FunAudioLLM/SenseVoice), run by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). It understands Mandarin, Cantonese, English, Japanese and Korean, and what you say never leaves your computer.
 
 If you would rather not run an unsigned app, [build it yourself](#build-it-yourself).
 

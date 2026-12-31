@@ -1,7 +1,7 @@
 // The box people write in, for new tasks and running ones. Everything an agent needs is chosen here: files and
 // folders, what it may do, which agent and model, a skill, and the voice instead of the keyboard.
 import { html, t, useState, useEffect, useRef, native, app, toast, openDialog, isMe, isHere, hereId, placeName, onMac, nameOf, startable, toolOf, outputsOf, Icon, Avatar, IconButton, Menu, MenuGroup, MenuItem, Popover } from './ui.js';
-import { getLanguage } from './i18n.js';
+import { getLanguage, tError } from './i18n.js';
 import { UsageLine } from './usage.js';
 
 const drafts = new Map(); // what was typed stays while the person looks at something else, and after a restart
@@ -110,11 +110,30 @@ const TROUBLE = {
   language: ['This Mac cannot recognise this language.'], unavailable: ['Speech recognition is not available right now.'],
 };
 
+/** Sends the sound of the microphone to the app, and returns how to switch it off again. */
+async function openMicrophone() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const sound = new AudioContext({ sampleRate: 16_000 });
+  const off = () => { for (const x of stream.getTracks()) x.stop(); sound.close().catch(() => {}); };
+  try {
+    await sound.audioWorklet.addModule('voice-capture.js');
+    const capture = new AudioWorkletNode(sound, 'capture', { numberOfOutputs: 0 });
+    capture.port.onmessage = ({ data }) => native.sound(data);
+    sound.createMediaStreamSource(stream).connect(capture);
+    return off;
+  } catch (err) { off(); throw err; }
+}
+
 /** Writes along while the person speaks. The words go to the end of what is already in the box. */
 function useVoice(getText, setText) {
   const [state, setState] = useState(null); // null, or { language, level, local }
   const [trouble, setTrouble] = useState(null);
+  const [load, setLoad] = useState(null); // the recognition that Windows needs is downloaded once: { size, part, error }
   const base = useRef('');
+  const mic = useRef(null);
+  const quiet = () => { mic.current?.(); mic.current = null; };
+  useEffect(() => quiet, []);
+  useEffect(() => { if (!state) quiet(); }, [Boolean(state)]);
   useEffect(() => {
     if (!state) return undefined;
     const hear = ({ detail: m }) => {
@@ -133,9 +152,25 @@ function useVoice(getText, setText) {
     setTrouble(null);
     setState({ language });
     if (!app.languages.length) app.languages = await native.voiceLanguages();
-    native.startVoice(language).catch(() => { setTrouble('unavailable'); setState(null); });
+    try {
+      if (!onMac) {
+        const { ready, size } = await native.voiceModel();
+        if (!ready) { setState(null); setLoad({ size, language }); return; }
+        quiet();
+        mic.current = await openMicrophone();
+      }
+      await native.startVoice(language);
+    } catch (err) { quiet(); setTrouble({ NotAllowedError: 'microphone-denied', NotFoundError: 'microphone', NotReadableError: 'microphone' }[err.name] ?? 'unavailable'); setState(null); }
   };
-  return { state, trouble, start, stop: () => native.stopVoice(), forget: () => setTrouble(null) };
+  const fetchModel = async () => {
+    const { size, language } = load;
+    const hear = ({ detail: m }) => { if (m.download !== undefined) setLoad((x) => x && { ...x, part: m.download }); };
+    window.addEventListener('aiteam-voice', hear);
+    setLoad({ size, language, part: 0 });
+    try { await native.loadVoice(); setLoad(null); start(language); } catch (err) { setLoad((x) => x && { size, language, error: tError(err.message) }); } finally { window.removeEventListener('aiteam-voice', hear); }
+  };
+  const giveUp = () => { native.cancelVoice(); setLoad(null); };
+  return { state, trouble, load, fetchModel, giveUp, start, stop: () => { quiet(); native.stopVoice(); }, forget: () => setTrouble(null) };
 }
 
 // ---- the box itself ------------------------------------------------------------
@@ -188,7 +223,7 @@ export function Composer({ id, big, placeholder, onSend, people = [], label, mod
     }
     if (e.key === 'Escape' && voice.state) { e.preventDefault(); voice.stop(); }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
-    if (wantsNative && onMac && e.ctrlKey && e.shiftKey && e.code === 'KeyV') { e.preventDefault(); if (voice.state) voice.stop(); else voice.start(); }
+    if (wantsNative && e.ctrlKey && e.shiftKey && e.code === 'KeyV') { e.preventDefault(); if (voice.state) voice.stop(); else voice.start(); }
     return undefined;
   };
   const drop = (e) => { e.preventDefault(); setOver(false); if (wantsNative && e.dataTransfer.files.length) add(native.receive([...e.dataTransfer.files])); };
@@ -200,7 +235,9 @@ export function Composer({ id, big, placeholder, onSend, people = [], label, mod
       ${main && html`<li><${Icon} name="folder-open" size=${14} /><span>${t`Works in ${main}`}</span><button type="button" aria-label="Remove ${main}" onClick=${() => { native.forgetPicked(); setMain(null); }}><${Icon} name="x" size=${13} /></button></li>`}
       ${places.map((p) => html`<li key=${p.id} title=${p.path}><${Icon} name="folder" size=${14} /><${Menu} label=${t`${p.name}: what agents may do here`} trigger=${html`<span>${p.name}</span><small>${p.write ? t('may change') : t('read only')}</small>`}><${MenuItem} icon="eye" checked=${!p.write} onClick=${() => change(places.map((x) => (x === p ? { ...p, write: false } : x)))}>Only read<//><${MenuItem} icon="square-pen" checked=${p.write} onClick=${() => change(places.map((x) => (x === p ? { ...p, write: true } : x)))}>May change files here<//><//><button type="button" aria-label="Remove ${p.name}" onClick=${() => change(places.filter((x) => x !== p))}><${Icon} name="x" size=${13} /></button></li>`)}</ul>`}
     <textarea ref=${box} name="message" rows=${big ? 3 : 1} maxlength="4000" aria-label=${label} placeholder=${voice.state ? t('Speak now…') : placeholder} value=${text} onInput=${(e) => { setText(e.target.value); setPick(0); }} onKeyDown=${key} onPaste=${paste} />
-    ${problem && html`<p class="trouble" role="alert"><${Icon} name="circle-alert" size=${15} /><span>${t(problem[0])}</span>${problem[1] && html`<button type="button" class="text-button" onClick=${() => native.openPrivacy(problem[1])}>Open the settings</button>`}<button type="button" class="text-button" onClick=${() => { voice.forget(); box.current.focus(); native.systemDictation(); }}>Use macOS dictation</button><${IconButton} icon="x" label="Close" onClick=${voice.forget} /></p>`}
+    ${problem && html`<p class="trouble" role="alert"><${Icon} name="circle-alert" size=${15} /><span>${t(problem[0])}</span>${problem[1] && html`<button type="button" class="text-button" onClick=${() => native.openPrivacy(problem[1])}>Open the settings</button>`}${onMac && html`<button type="button" class="text-button" onClick=${() => { voice.forget(); box.current.focus(); native.systemDictation(); }}>Use macOS dictation</button>`}<${IconButton} icon="x" label="Close" onClick=${voice.forget} /></p>`}
+    ${voice.load && html`<div class="trouble" role="status"><${Icon} name="mic" size=${15} />${voice.load.part === undefined ? html`<span>${voice.load.error ?? t`To write down what you say, AIteam downloads its speech recognition once (${Math.round(voice.load.size / 1e6)} MB). It then works without the internet, and what you say stays on this computer.`}</span><button type="button" class="text-button" onClick=${voice.fetchModel}>${voice.load.error ? t('Try again') : t('Download')}</button>`
+      : html`<span>${t`Downloading the speech recognition: ${Math.floor(voice.load.part * 100)}%`}</span><progress max="1" value=${voice.load.part} aria-label="Downloading the speech recognition" />`}<button type="button" class="text-button" onClick=${voice.giveUp}>Cancel</button></div>`}
     ${voice.state ? html`<div class="writer-bar" role="status"><i class="voice-dot" /><span>${voice.state.ready ? t('Listening') : t('Starting…')}</span>
         <select aria-label="Language you speak" value=${voice.state.language} onChange=${(e) => { const next = e.target.value; voice.start(next); }}>${voiceOrder(app.languages.length ? app.languages : [{ id: voice.state.language }]).map((l) => html`<option key=${l} value=${l}>${voiceName(l)}</option>`)}</select>
         ${voice.state.ready && html`<small class="soft wide-only">${voice.state.local ? t('Stays on this Mac') : t('Uses Apple’s servers')}</small>`}
@@ -213,7 +250,7 @@ export function Composer({ id, big, placeholder, onSend, people = [], label, mod
           ${task && html`<${MenuItem} icon="repeat" onClick=${() => openDialog('repeat', { task, text: now.current })}>Repeat this regularly…<//>`}<//>`}
         ${mode && wantsNative && html`<${ModeMenu} value=${mode} onChange=${onMode} />`}${lead}
         <span class="push">${right}</span>
-        ${wantsNative && onMac && html`<${IconButton} icon="mic" label="Speak (⌃⇧V)" onClick=${() => voice.start()} />`}
+        ${wantsNative && html`<${IconButton} icon="mic" label="Speak (⌃⇧V)" onClick=${() => voice.start()} />`}
         <button type="button" class="send" aria-label="Send" title="Send" disabled=${(!text.trim() && !files.length) || busy} onClick=${send}><${Icon} name="arrow-up" size=${18} /></button></div>`}</div>`;
 }
 

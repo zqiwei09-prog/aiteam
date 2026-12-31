@@ -8,8 +8,8 @@ const html = localized(template);
 
 export { html, t, useState, useEffect, useMemo, useRef };
 export const native = window.aiteam ?? null; // present only inside the app
-export const onMac = native ? native.local.platform !== 'win32' : !/win/i.test(navigator.platform ?? '');
-if (!onMac) setPlatform('win32');
+export const onMac = native ? native.local.platform === 'darwin' : /mac/i.test(navigator.platform ?? '');
+if (!onMac) setPlatform('other');
 
 /** Everything the screens read. `state` comes from the team's server; the rest belongs to this window. */
 export const app = { state: null, online: true, route: { view: 'team' }, dialog: null, toast: null, update: null, teams: [], agents: null, chats: [], jobs: {}, groups: [], remotes: {}, pickNext: null, defaults: { mode: 'folder', choices: {} }, options: {}, local: { skills: {}, plugins: {} }, repeats: [], languages: [], skew: 0, redraw() {} };

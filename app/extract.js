@@ -1,15 +1,15 @@
-// Reads the text of documents with what the system already has, so the app stays small. Windows has nothing for PDF.
+// Reads the text of documents with what the system already has, so the app stays small.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { pdfText } from './pdf.js';
 
 const run = promisify(execFile);
 const MAC = process.platform === 'darwin';
 const LIMIT = 59_000; // what a page of the knowledge base can hold
 const PLAIN = /\.(txt|md|markdown|csv|tsv|json|ya?ml|xml|log|srt|tex)$/i;
-const PDF = `ObjC.import('PDFKit'); function run(a) { const d = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(a[0])); return d.isNil() ? '' : ObjC.unwrap(d.string) || ''; }`;
 const options = { maxBuffer: 60_000_000, timeout: 60_000 };
 const decode = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&amp;/g, '&');
 /** Contents of files inside an Office document, which is a zip archive. */
@@ -41,12 +41,12 @@ function convert(name, at) {
 }
 
 /** The text of a document, or an empty string when it has none that can be read. */
-export async function textOf(at) {
+export async function textOf(at, tools) {
   const name = at.toLowerCase();
   let out = '';
   try {
     if (PLAIN.test(name)) out = fs.readFileSync(at, 'utf8');
-    else if (name.endsWith('.pdf')) out = !MAC ? '' : (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', PDF, at], options)).stdout;
+    else if (name.endsWith('.pdf')) out = await pdfText(at, tools);
     else if (/\.(docx?|rtf|rtfd|odt|html?|webarchive)$/.test(name)) out = !MAC ? convert(name, at) : (await run('/usr/bin/textutil', ['-convert', 'txt', '-stdout', at], options)).stdout;
     else if (name.endsWith('.pptx')) out = (inside(at, /^ppt\/slides\/slide\d+\.xml$/)).map((x, n) => `## Slide ${n + 1}\n${[...x.matchAll(/<a:p>[\s\S]*?<\/a:p>/g)].map(([p]) => decode([...p.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1]).join(''))).filter(Boolean).join('\n')}`).join('\n\n');
     else if (name.endsWith('.xlsx')) {

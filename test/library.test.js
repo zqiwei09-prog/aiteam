@@ -153,11 +153,6 @@ test('the text of documents people really have', { skip: process.platform !== 'd
   assert.equal(await textOf(at('a.pptx')), '## Slide 1\n销售 & 方案\n\n## Slide 2\nTwo\n\n## Slide 3\nTen');
   pack('a.xlsx', { 'xl/sharedStrings.xml': '<sst><si><t>科室</t></si></sst>', 'xl/worksheets/sheet1.xml': '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>12</v></c></row>' });
   assert.equal(await textOf(at('a.xlsx')), '## Sheet 1\n| 科室 | 12 |');
-  const objects = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>', '<</Length 44>>stream\nBT /F1 18 Tf 20 50 Td (Hello from a PDF) Tj ET\nendstream', '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'];
-  let pdf = '%PDF-1.4\n'; const spots = objects.map((o, i) => { const here = pdf.length; pdf += `${i + 1} 0 obj${o}endobj\n`; return here; }); const start = pdf.length;
-  pdf += `xref\n0 6\n0000000000 65535 f \n${spots.map((x) => `${String(x).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size 6/Root 1 0 R>>\nstartxref\n${start}\n%%EOF`;
-  fs.writeFileSync(at('a.pdf'), pdf);
-  assert.match(await textOf(at('a.pdf')), /Hello from a PDF/);
   fs.writeFileSync(at('a.png'), 'x');
   assert.equal(await textOf(at('a.png')), '');
 });

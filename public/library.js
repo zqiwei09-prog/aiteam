@@ -25,6 +25,7 @@ export function LibraryView({ id, sub }) {
 // ---- knowledge -------------------------------------------------------------
 
 async function addDocuments(ids) {
+  if (ids) toast(t('Reading the documents. Scanned pages take a little longer.'));
   const added = await attempt(() => native.addDocuments(ids));
   if (added?.length) { toast(plural(added.length, 'Added {0} document', 'Added {0} documents')); go(`library/knowledge/${added[0].id}`); }
 }
@@ -57,6 +58,12 @@ function Knowledge({ id }) {
 
 const pageLink = (title) => { const p = app.state.pages.find((x) => x.title.toLowerCase() === title.toLowerCase()); return p ? `#library/knowledge/${p.id}` : null; };
 
+/** Documents added by an older version may be readable now, above all scanned ones. */
+function ReadAgain({ id }) {
+  const [busy, setBusy] = useState(false);
+  const read = async () => { setBusy(true); const found = await attempt(() => native.readAgain(id)); setBusy(false); if (found !== null) toast(found ? t('The text was read. Agents can use it now.') : t('No text was found in it.')); };
+  return html`<p><${Button} icon="refresh-cw" onClick=${read} disabled=${busy}>${busy ? t('Reading…') : t('Try to read it again')}<//></p>`;
+}
 function Page({ id }) {
   const row = app.state.pages.find((p) => p.id === id);
   const [p, setP] = useState(null);
@@ -72,7 +79,7 @@ function Page({ id }) {
     <p class="page-facts"><${Avatar} id=${row.by} size=${18} presence=${false} />${You(row.by)}, ${ago(row.at)}${from && html` · ${t('from')} <a class="task-link" href="#task/${from.id}">${from.title}</a>`}${row.tags.map((x) => html`<span class="label" key=${x}>${x}</span>`)}</p>
     ${!row.checked && html`<p class="hint-box"><${Icon} name="sparkles" size=${15} /><span>${isAgent(row.by) ? t`${nameOf(row.by)} wrote this. Agents already use it, marked as not confirmed. Is it right?` : t('Not confirmed yet.')}</span></p>`}
     ${row.file && html`<button type="button" class="file-chip" onClick=${() => mayUse() && attempt(() => native.lookAt(row.file))}><${Icon} name="file-text" size=${16} /><span>${row.file.name}</span></button>`}
-    ${p === null ? html`<div class="skeleton tall" />` : p.text ? html`<${Markdown} text=${p.text} level=${3} pages=${pageLink} />` : html`<p class="soft">The text of this document could not be read, so agents only see its name. Add a few sentences about it with Edit.</p>`}
+    ${p === null ? html`<div class="skeleton tall" />` : p.text ? html`<${Markdown} text=${p.text} level=${3} pages=${pageLink} />` : html`<p class="soft">The text of this document could not be read, so agents only see its name. Add a few sentences about it with Edit.</p>${row.file && mayUse() && html`<${ReadAgain} key=${id} id=${id} />`}`}
     ${row.source && html`<p class="soft small">${t`Source: ${row.source}`}</p>`}
     ${p && html`<${Links} title=${t('Links to')} list=${linked(p.links)} /><${Links} title=${t('Mentioned in')} list=${linked(p.linked_from)} />`}</article>`;
 }

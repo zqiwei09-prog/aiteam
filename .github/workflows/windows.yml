@@ -16,6 +16,12 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      - name: Add Chinese text recognition, which a Chinese Windows has already
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-WindowsCapability -Online -Name 'Language.OCR~~~zh-CN~0.0.1.0'
+          if ((Get-WindowsCapability -Online -Name 'Language.OCR~~~zh-CN~0.0.1.0').State -eq 'Installed') { 'SMOKE_CHINESE=1' >> $env:GITHUB_ENV }
       - run: npm test
       - run: npm run dist:win
       - name: Install it and try it out

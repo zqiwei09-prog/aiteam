@@ -1,5 +1,5 @@
 import { html, t, plural, useState, useEffect, useRef, native, app, api, act, go, toast, openDialog, closeDialog, isMe, nameOf, task, requests,
-  toolOf, hostedHere, onMac, Icon, Button, Field, CopyBox } from './ui.js';
+  toolOf, hostedHere, Icon, Button, Field, CopyBox } from './ui.js';
 import { keysHere, tError } from './i18n.js';
 import { TOOLS, setup } from './tools.js';
 import { GroupDialog, KeyForm, RepeatDialog } from './chat.js';
@@ -175,7 +175,7 @@ function PaletteDialog() {
 
 const SHORTCUTS = [['Everywhere', [['New task', '⌘ N'], ['Go to…', '⌘ K'], ['Board', '⌘ 1'], ['Inbox', '⌘ 2'], ['Library', '⌘ 3'], ['Team', '⌘ 4'], ['Speak instead of typing', '⌃ ⇧ V'], ['Use a skill', '/'], ['Mention a person, an agent or a file', '@']]],
   ['On the board', [['Walk through the cards', '↑ ↓ ← →'], ['Look at a card', 'Space'], ['Open a card', '⏎'], ['Move a card', '⌥ ← →'], ['Select a card', 'X']]]];
-const ShortcutsDialog = () => html`<h2>Keyboard shortcuts</h2>${SHORTCUTS.map(([title, rows]) => html`<h3>${t(title)}</h3><dl class="keys-list">${rows.filter(([what]) => onMac || what !== 'Speak instead of typing').map(([what, keys]) => html`<div><dt>${t(what)}</dt><dd>${keysHere(keys).split(' ').map((k) => html`<kbd>${k === 'Space' ? t(k) : k}</kbd>`)}</dd></div>`)}</dl>`)}<footer><${Button} kind="primary" onClick=${closeDialog} autofocus>Close<//></footer>`;
+const ShortcutsDialog = () => html`<h2>Keyboard shortcuts</h2>${SHORTCUTS.map(([title, rows]) => html`<h3>${t(title)}</h3><dl class="keys-list">${rows.map(([what, keys]) => html`<div><dt>${t(what)}</dt><dd>${keysHere(keys).split(' ').map((k) => html`<kbd>${k === 'Space' ? t(k) : k}</kbd>`)}</dd></div>`)}</dl>`)}<footer><${Button} kind="primary" onClick=${closeDialog} autofocus>Close<//></footer>`;
 
 /** Why an agent on somebody's own account cannot work for the whole team, and what makes it possible. */
 function TeamAgentDialog({ tool, then }) {

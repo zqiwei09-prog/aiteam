@@ -14,7 +14,7 @@ const ok = (what) => { steps.push(what); console.log(`ok  ${what}`); };
 
 /** One copy of the app with its own data, driven through the debugging port of its window. */
 async function open(name, port) {
-  const child = spawn(program, [...more, `--remote-debugging-port=${port}`], { env: { ...process.env, AITEAM_DATA: path.join(root, name) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(program, [...more, `--remote-debugging-port=${port}`, '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${path.resolve('fixtures/speech-zh.wav')}%noloop`], { env: { ...process.env, AITEAM_DATA: path.join(root, name) }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { log += d; });
   const page = await until(`the window of ${name}`, async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((p) => p.type === 'page' && p.url.startsWith('http://localhost')));
@@ -27,7 +27,15 @@ async function open(name, port) {
   await send('Runtime.enable');
   const run = async (code) => { const { result } = await send('Runtime.evaluate', { expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true }); if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? 'failed'); return result.result.value; };
   const shot = async (file) => { const { result } = await send('Page.captureScreenshot', { format: 'png' }); fs.mkdirSync('smoke', { recursive: true }); fs.writeFileSync(path.join('smoke', `${file}.png`), Buffer.from(result.data, 'base64')); };
-  return { run, shot, errors, log: () => log, body: () => run('return document.body.innerText'), close: () => { try { child.kill(); } catch { /* gone */ } } };
+  /** Gives files to the page like a person who drops them. Returns the names the app knows them by. */
+  const drop = async (files) => {
+    await run('document.body.append(Object.assign(document.createElement("input"), { type: "file", multiple: true, id: "smoke-files" }))');
+    const { result: { root: doc } } = await send('DOM.getDocument');
+    const { result: { nodeId } } = await send('DOM.querySelector', { nodeId: doc.nodeId, selector: '#smoke-files' });
+    await send('DOM.setFileInputFiles', { nodeId, files: files.map((f) => path.resolve(f)) });
+    return run('const box = document.getElementById("smoke-files"); const out = await window.aiteam.receive([...box.files]); box.remove(); return out');
+  };
+  return { run, shot, drop, errors, log: () => log, body: () => run('return document.body.innerText'), close: () => { try { child.kill(); } catch { /* gone */ } } };
 }
 
 let one, two;
@@ -36,7 +44,7 @@ try {
   await until('the first screen', async () => (await one.run('return document.querySelectorAll(".choice button").length')) === 2);
   await one.shot('1-welcome');
   ok('the app opens');
-  if (process.platform === 'win32') { const words = await one.body(); if (/\bMac\b/.test(words)) throw new Error(`It speaks of a Mac: ${words}`); ok('no word about a Mac'); }
+  if (process.platform !== 'darwin') { const words = await one.body(); if (/\bMac\b/.test(words)) throw new Error(`It speaks of a Mac: ${words}`); ok('no word about a Mac'); }
   await one.run('await window.aiteam.createTeam({ team: "Harbor", name: "Lin" })');
   await until('the team', async () => /Harbor/.test(await one.body()));
   ok('a team can be started');
@@ -60,14 +68,41 @@ try {
   await until('both computers in the list', async () => (await two.run('return document.querySelectorAll(".members li").length')) > 2);
   await two.shot('3-second-computer');
 
-  // The terminal is needed to install agents and to sign in.
-  await one.run('window.jobs = []; window.aiteam.onJob((j) => window.jobs.push(j))');
+  const given = await one.drop(['fixtures/text.pdf', 'fixtures/scan.pdf']);
+  const added = await one.run(`return window.aiteam.addDocuments(${JSON.stringify(given.map((x) => x.id))})`);
+  const read = async (id) => one.run(`const r = await fetch('/api/human/page', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.getItem('aiteam-token') }, body: JSON.stringify({ id: ${JSON.stringify(id)} }) }); return (await r.json()).text`);
+  const [plain, scanned] = [await read(added[0].id), await read(added[1].id)];
+  if (!/临床路径优化方案/.test(plain) || !/第二页的内容/.test(plain)) throw new Error(`The PDF was read as: ${plain}`);
+  ok('it reads a Chinese PDF');
+  console.log(`    the scan: ${JSON.stringify(scanned)}`);
+  if (process.platform !== 'linux') { if (!/12,\s?500/.test(scanned)) throw new Error('The scanned page was not recognised.'); ok('it reads a scanned page'); }
+  if (process.env.SMOKE_CHINESE && !/扫描件.*医院采购合同/s.test(scanned)) throw new Error('The Chinese words of the scan were not recognised.');
+  await one.run(`location.hash = 'library/knowledge/${added[1].id}'`);
+  await wait(600);
+  await one.shot('4-scan');
+
+  if (process.platform !== 'darwin') {
+    await one.run('location.hash = "new"');
+    await until('the microphone button', () => one.run('return Boolean(document.querySelector(".writer-bar > .icon-button"))'));
+    await one.run('document.querySelector(".writer-bar > .icon-button").click()');
+    await until('the offer to download', async () => /MB/.test(await one.run('return document.querySelector(".trouble")?.innerText ?? ""')));
+    await one.shot('5-download');
+    await one.run('document.querySelector(".trouble .text-button").click()');
+    await until('the end of the download', async () => { const words = await one.run('return document.querySelector(".trouble")?.innerText ?? ""'); if (words && !/%/.test(words) && !/MB/.test(words)) throw Object.assign(new Error(words), { stop: true }); return one.run('return Boolean(document.querySelector(".voice-dot"))'); }, 600_000);
+    ok('the speech recognition is downloaded once');
+    const heard = await until('the spoken words', async () => { const text = await one.run('return document.querySelector("textarea[name=message]").value'); return /9点至下午5点/.test(text) && text; }, 60_000);
+    await one.shot('6-speaking');
+    await one.run('document.querySelector(".writer-bar .button").click()');
+    await until('the end of listening', () => one.run('return !document.querySelector(".voice-dot")'));
+    ok(`it writes down what is said: ${heard}`);
+  }
+
   const failed = [...one.errors, ...two.errors];
   if (failed.length) throw new Error(`Errors in the window: ${failed.join('\n')}`);
   ok('no errors in the window');
   console.log(`\n${steps.length} checks passed`);
 } catch (err) {
   console.error(`\nFAILED: ${err.message}`);
-  for (const x of [one, two]) if (x) { await x.shot(`failed-${x === one ? 1 : 2}`).catch(() => {}); console.error(x.log().slice(-3000)); }
+  for (const x of [one, two]) if (x) { await x.shot(`failed-${x === one ? 1 : 2}`).catch(() => {}); console.error(x.log().split('\n').filter((l) => !/dbus|gtk_|socket_posix/.test(l)).join('\n').slice(-3000)); }
   process.exitCode = 1;
 } finally { one?.close(); two?.close(); setTimeout(() => process.exit(), 1500); }

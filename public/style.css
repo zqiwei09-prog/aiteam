@@ -916,3 +916,5 @@ main .lamp.waiting { background: #f0a020; }
 .usage-line { padding: 2px 10px 6px; color: var(--soft); }
 
 .welcome p > .button { color: var(--ink); }
+
+.trouble progress { width: 140px; accent-color: var(--accent); }
