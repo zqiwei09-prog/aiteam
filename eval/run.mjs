@@ -11,6 +11,7 @@ import { Chats } from '../app/chats.js';
 import { LocalLibrary } from '../app/library.js';
 import { Runner } from '../app/runner.js';
 import { call } from '../app/team.js';
+import { joinTeam, parseInvite } from '../src/net.js';
 import { createServer } from '../src/server.js';
 import { Store } from '../src/store.js';
 
@@ -28,8 +29,8 @@ await once(server, 'listening');
 const url = `http://127.0.0.1:${server.address().port}`;
 for (const a of AGENTS) if (['kimi', 'gemini', 'grok'].includes(a.id)) a.talk = [path.resolve(import.meta.dirname, '../fixtures/worker.mjs')];
 
-function computer(name, tools, keyed = []) {
-  const { id, token } = store.addMember(name);
+function computer(name, tools, keyed = [], who = store.addMember(name)) {
+  const { id, token } = who;
   const team = { key: 'own', name: 'Harbor', url, token };
   let memory = { chats: [], agentAccess: { ...tools } };
   const file = { load: () => memory, save: (x) => { memory = { ...memory, ...structuredClone(x) }; } };
@@ -37,7 +38,7 @@ function computer(name, tools, keyed = []) {
   const secrets = {};
   const library = new LocalLibrary({ dir: path.join(root, name, 'library'), state: () => store.snapshot(id), memory: file, keys: { get: (k) => secrets[k], set: (k, v) => { secrets[k] = v; } } });
   const chats = new Chats({ dir: path.join(root, name, 'chats'), library, home: path.join(root, name, 'AIteam'), setup, version: 'eval', team: () => team, teams: () => [team], memory: file });
-  const runner = new Runner({ teams: () => [team], chats, setup, memory: file });
+  const runner = new Runner({ teams: () => [team], chats, setup, memory: file, computer: { name, platform: 'linux' } });
   runner.refresh();
   return { id, name, token, team, chats, runner, library, do: (action, body) => call(team, 'human', action, body), folder: (task) => chats.folder(task, null, 'own'),
     async start(task, tool, text) { const title = store.briefs.get(task).title; const [chat] = await chats.join({ task, title, owner: name, members: [{ tool }] }); chats.say({ task, to: [chat], text, owner: name, title }); return chat; } };
@@ -78,6 +79,22 @@ try {
   check(A, 'The owner’s own computer decides, not the server', store.jobs.get(forged).status === 'asked');
   store.members.get(maya.id).tools[0].share = 'me';
   await maya.do('job-decline', { id: forged });
+
+  const link = await lin.do('computer-link', {});
+  const joined = (await joinTeam(parseInvite(link.link.replace(/^undefined/, url)), undefined, { mine: true, computer: { name: 'Office PC', platform: 'win32' } })).team;
+  const office = computer('Office PC', { kimi: 'me' }, [], { id: joined.me, token: joined.token });
+  check(A, 'A person can use a second computer without an account', office.id === lin.id && store.members.size === 3);
+  await until(() => store.worker(`${lin.id}/kimi@k1`), 'the second computer');
+  const both = await task(lin, { title: 'Both' });
+  const far = (await lin.do('request', { brief: both, worker: `${lin.id}/kimi@k1`, text: 'Count to 42' })).id;
+  await done(far);
+  check(A, 'Work for the other computer runs there, and only there', store.jobs.get(far).reply === 'Forty-two.' && Boolean(office.folder(both)) && !lin.folder(both) && store.agents.get(store.jobs.get(far).agent).computer === 'k1');
+  const near = (await office.do('request', { brief: both, worker: `${lin.id}/kimi`, text: 'Count to 42' })).id;
+  await done(near);
+  check(A, 'And it works the other way round', store.jobs.get(near).status === 'done' && store.agents.get(store.jobs.get(near).agent).computer === 'first');
+  office.runner.stop();
+  await lin.do('computer-remove', { id: 'k1' });
+  check(A, 'A lost computer is locked out at once', await office.do('presence', {}).then(() => 'it still works', (err) => err.status === 401));
 
   // ---- 2. giving tasks -------------------------------------------------------
   const B = '2 Giving tasks';

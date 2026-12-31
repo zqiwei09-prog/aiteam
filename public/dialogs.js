@@ -1,6 +1,6 @@
 import { html, t, plural, useState, useEffect, useRef, native, app, api, act, go, toast, openDialog, closeDialog, isMe, nameOf, task, requests,
-  toolOf, Icon, Button, Field, CopyBox } from './ui.js';
-import { tError } from './i18n.js';
+  toolOf, hostedHere, onMac, Icon, Button, Field, CopyBox } from './ui.js';
+import { keysHere, tError } from './i18n.js';
 import { TOOLS, setup } from './tools.js';
 import { GroupDialog, KeyForm, RepeatDialog } from './chat.js';
 import { FlowDialog, HandoverDialog, StageDialog, StepDialog, TemplateDialog } from './work.js';
@@ -22,7 +22,7 @@ function InviteDialog() {
     try { setInvite(await api('human/invite', {})); } catch (err) { setError(tError(err.message)); }
   };
   useEffect(() => { load(); }, []);
-  const text = invite && [t`Join ${app.state.team} on AIteam, where our AI agents work together.`, '', t`1. Get the Mac app: ${'https://github.com/zqiwei09-prog/aiteam/releases/latest'}`, t('2. Open it, choose “Join a team” and paste this invitation:'), '', invite.link].join('\n');
+  const text = invite && [t`Join ${app.state.team} on AIteam, where our AI agents work together.`, '', t`1. Get the app: ${'https://github.com/zqiwei09-prog/aiteam/releases/latest'}`, t('2. Open it, choose “Join a team” and paste this invitation:'), '', invite.link].join('\n');
   const days = invite && Math.max(1, Math.round((invite.expires - Date.now()) / 86_400_000));
   return html`<h2>Invite people to ${app.state.team}</h2>
     <p>Everyone on the team can use the same invitation, from any network.</p>
@@ -118,6 +118,34 @@ export function JoinForm({ link = '', onDone, onCancel }) {
     ${error && html`<p class="notice" role="alert">${error}</p>`}
     <footer><button class="button primary" type="submit" aria-busy=${busy} disabled=${busy}><span>${t(busy ? 'Joining, this can take up to a minute…' : 'Join team')}</span></button>${onCancel && !busy && html`<${Button} onClick=${onCancel}>Cancel<//>`}</footer></form>`;
 }
+/** Signs this person in on one more computer. The link is as good as a password, but works only once and not for long. */
+function ComputerDialog() {
+  const [out, setOut] = useState(null);
+  const [error, setError] = useState('');
+  const load = async () => { setOut(null); setError(''); try { setOut(await native.linkComputer()); } catch (err) { setError(tError(err.message)); } };
+  useEffect(() => { load(); }, []);
+  const links = out?.links ?? [];
+  const text = [t`Use AIteam on another computer, as ${nameOf(app.state.me)}. This works once, for ten minutes.`, '', t`1. Get the app: ${'https://github.com/zqiwei09-prog/aiteam/releases/latest'}`, t('2. Open it, choose “I already use AIteam” and paste this:'), '', ...links.map((x) => x.link)].join('\n');
+  return html`<h2>Add another computer</h2>
+    ${error ? html`<p class="notice" role="alert">${error}</p>` : !out ? html`<div class="skeleton tall" role="status" aria-label="Preparing the link" />` : links.length > 0 && html`<p>Send this to yourself, for example by e-mail or in a chat with yourself, and open it on the other computer.</p>
+      <${CopyBox} value=${text} label="Copy link" kind="primary" />
+      <p class="notice">Whoever opens this link acts as you. Do not send it to anybody else: invite teammates instead.</p>`}
+    ${out?.missed.map((x) => html`<p class="soft" key=${x.name}>${x.error === 'old' ? t`Not for ${x.name}: the computer that hosts it needs the newest version of AIteam first.` : t`Not for ${x.name}: ${tError(x.error)}`}</p>`)}
+    <p class="soft">Conversations with your agents, their sign-ins and API keys stay on each computer. ${hostedHere() ? t('This computer hosts the team, so it has to be on for the others to connect.') : ''}</p>
+    <footer><${Button} onClick=${closeDialog}>Done<//>${(error || out) && html`<${Button} icon="refresh-cw" onClick=${load}>New link<//>`}</footer>`;
+}
+export function AddComputerForm({ onCancel }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const submit = form(async ({ link }) => {
+    setBusy(true); setError('');
+    try { await native.addThisComputer(link); } catch (err) { setError(tError(err.message)); setBusy(false); }
+  });
+  return html`<form onSubmit=${submit}><p>On the computer you already use, open Settings, choose “Add another computer”, and send yourself the link.</p>
+    <${Field} label="Link from your other computer" hint="Paste the whole message or just the link."><textarea name="link" rows="4" required autofocus spellcheck="false" placeholder="aiteam://join/…" /><//>
+    ${error && html`<p class="notice" role="alert">${error}</p>`}
+    <footer><button class="button primary" type="submit" aria-busy=${busy} disabled=${busy}><span>${t(busy ? 'Signing in, this can take up to a minute…' : 'Sign in')}</span></button>${!busy && html`<${Button} onClick=${onCancel}>Back<//>`}</footer></form>`;
+}
 const JoinDialog = ({ link }) => html`<h2>Join a team</h2><p>Your current team stays on this Mac. Switch between teams at the top left.</p><${JoinForm} link=${link} onDone=${closeDialog} onCancel=${closeDialog} />`;
 
 function PaletteDialog() {
@@ -147,7 +175,7 @@ function PaletteDialog() {
 
 const SHORTCUTS = [['Everywhere', [['New task', '⌘ N'], ['Go to…', '⌘ K'], ['Board', '⌘ 1'], ['Inbox', '⌘ 2'], ['Library', '⌘ 3'], ['Team', '⌘ 4'], ['Speak instead of typing', '⌃ ⇧ V'], ['Use a skill', '/'], ['Mention a person, an agent or a file', '@']]],
   ['On the board', [['Walk through the cards', '↑ ↓ ← →'], ['Look at a card', 'Space'], ['Open a card', '⏎'], ['Move a card', '⌥ ← →'], ['Select a card', 'X']]]];
-const ShortcutsDialog = () => html`<h2>Keyboard shortcuts</h2>${SHORTCUTS.map(([title, rows]) => html`<h3>${t(title)}</h3><dl class="keys-list">${rows.map(([what, keys]) => html`<div><dt>${t(what)}</dt><dd>${keys.split(' ').map((k) => html`<kbd>${k === 'Space' ? t(k) : k}</kbd>`)}</dd></div>`)}</dl>`)}<footer><${Button} kind="primary" onClick=${closeDialog} autofocus>Close<//></footer>`;
+const ShortcutsDialog = () => html`<h2>Keyboard shortcuts</h2>${SHORTCUTS.map(([title, rows]) => html`<h3>${t(title)}</h3><dl class="keys-list">${rows.filter(([what]) => onMac || what !== 'Speak instead of typing').map(([what, keys]) => html`<div><dt>${t(what)}</dt><dd>${keysHere(keys).split(' ').map((k) => html`<kbd>${k === 'Space' ? t(k) : k}</kbd>`)}</dd></div>`)}</dl>`)}<footer><${Button} kind="primary" onClick=${closeDialog} autofocus>Close<//></footer>`;
 
 /** Why an agent on somebody's own account cannot work for the whole team, and what makes it possible. */
 function TeamAgentDialog({ tool, then }) {
@@ -159,7 +187,7 @@ function TeamAgentDialog({ tool, then }) {
     <footer><${Button} onClick=${closeDialog}>Cancel<//></footer>`;
 }
 
-const DIALOGS = { shortcuts: ShortcutsDialog, page: PageDialog, skill: SkillDialog, 'skill-look': SkillLookDialog, 'skill-find': SkillFindDialog, plugin: PluginDialog, 'plugin-on': PluginOnDialog, repeat: RepeatDialog, invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog, group: GroupDialog, flow: FlowDialog, handover: HandoverDialog, stage: StageDialog, step: StepDialog, template: TemplateDialog, 'team-agent': TeamAgentDialog };
+const DIALOGS = { shortcuts: ShortcutsDialog, page: PageDialog, skill: SkillDialog, 'skill-look': SkillLookDialog, 'skill-find': SkillFindDialog, plugin: PluginDialog, 'plugin-on': PluginOnDialog, repeat: RepeatDialog, invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog, group: GroupDialog, flow: FlowDialog, handover: HandoverDialog, stage: StageDialog, step: StepDialog, template: TemplateDialog, 'team-agent': TeamAgentDialog, computer: ComputerDialog };
 
 export function Dialog() {
   const box = useRef();

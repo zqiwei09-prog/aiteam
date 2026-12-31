@@ -14,11 +14,18 @@ In AIteam everyone brings their own agents (Claude, Codex, DeepSeek, Gemini, Kim
 
 ## Install
 
-You need macOS 13 (Ventura) or later.
+**On a Mac**, you need macOS 13 (Ventura) or later.
 
 1. Download AIteam from [Releases](../../releases/latest). Choose **arm64** for a Mac with an Apple chip (M1 or later), or **x64** for an Intel Mac.
 2. Open the file and drag AIteam into Applications.
 3. Open it. This prototype is not signed with an Apple developer certificate, so macOS blocks it the first time. Go to **System Settings → Privacy & Security**, scroll down, and choose **Open Anyway**.
+
+**On Windows**, you need 64-bit Windows 10 or 11.
+
+1. Download the file ending in **win-x64.exe** from [Releases](../../releases/latest).
+2. Open it. It installs for your own account and starts by itself. The prototype is not signed, so Windows may show a blue notice: choose **More info**, then **Run anyway**.
+
+The Windows version is new. It has everything except speaking instead of typing, and it cannot read the text inside PDF files for the knowledge base yet.
 
 If you would rather not run an unsigned app, [build it yourself](#build-it-yourself).
 
@@ -80,7 +87,7 @@ AIteam talks to the vendor's own program on your Mac, unchanged, through the int
 
 Each maker's terms apply to its program. **Personal plans such as Claude Pro, Claude Max or ChatGPT Plus do not allow other people to use your account.** That is why your agents work only for you. Only an agent that runs on an API key can be made a **team agent** in Settings. Its work is paid by use, so set a spending limit with its maker first. It suits a Mac that always stays on. Settings also show how much of your plan is used, where the agent's program can tell (Claude and Codex), and what AIteam asked for in the last days. Only you see this. Gemini and DeepSeek need [Node.js](https://nodejs.org) on your Mac, unless you have the DeepSeek Harness app.
 
-What we checked: `npm run eval` measures AIteam against 51 criteria for the features above, with stand-in agents that speak the same protocol. Claude Code and DeepSeek Harness completed the same story against a stand-in model. In a browser, every page passes the [axe](https://github.com/dequelabs/axe-core) accessibility checks in both languages, light and dark. A free model in OpenCode planned a small task, shared it between two people's agents, combined and checked the result without help. The other agents start and ask you to sign in; we have not tested them with real accounts yet, so reports are very welcome.
+What we checked: `npm run eval` measures AIteam against 55 criteria for the features above, with stand-in agents that speak the same protocol. Claude Code and DeepSeek Harness completed the same story against a stand-in model. In a browser, every page passes the [axe](https://github.com/dequelabs/axe-core) accessibility checks in both languages, light and dark. A free model in OpenCode planned a small task, shared it between two people's agents, combined and checked the result without help. The other agents start and ask you to sign in; we have not tested them with real accounts yet, so reports are very welcome.
 
 **Your files.** Every task has its own folder in `~/AIteam`, with what you added in `Materials`. Your originals are copied, never changed. Results are shared with the team, and a teammate's version never overwrites changes you made. You can also choose a folder you already have.
 
@@ -92,7 +99,9 @@ Choose **Invite people** and send the invitation privately. Everyone uses the sa
 
 One Mac hosts the team, and the others connect to it. While that Mac is asleep or offline, teammates see that and reconnect by themselves when it returns. For an always-on team, host it on a computer that stays awake; Settings can keep a Mac awake.
 
-Teammates on Linux or Windows can join from the [source code](#build-it-yourself) with Node.js. This route has not been tested on those systems yet:
+**Several computers of your own.** You do not need an account. On the computer you already use, open **Settings → Add another computer** and send yourself the link. On the other one, choose **I already use AIteam** and paste it. You are the same person there, with the same tasks and inbox. The link works once, for ten minutes, and whoever opens it acts as you, so do not pass it on. A lost computer can be removed in Settings. Conversations with agents, their sign-ins and API keys stay on each computer.
+
+Teammates on Linux can join from the [source code](#build-it-yourself) with Node.js. This route has not been tested there yet:
 
 ```bash
 npm run join -- "aiteam://join/…" --name "Maya"

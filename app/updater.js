@@ -8,6 +8,9 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
+const WINDOWS = process.platform === 'win32';
+/** The file for a kind of computer. Installed Windows versions run the new installer; on a Mac, the app is swapped. */
+const fileFor = (version, kind) => `AIteam-${version}-${kind}.${kind.startsWith('win') ? 'exe' : 'zip'}`;
 export const RELEASES = 'https://github.com/zqiwei09-prog/aiteam/releases';
 const MAX_BYTES = 600 * 1024 * 1024;
 
@@ -20,7 +23,7 @@ export function newer(a, b) {
 /** Reads latest.json, refusing anything that is not exactly what our release script writes. */
 export function readFeed(feed, arch) {
   const file = feed?.files?.[arch];
-  const ok = /^\d+\.\d+\.\d+$/.test(feed?.version ?? '') && file && file.name === `AIteam-${feed.version}-${arch}.zip`
+  const ok = /^\d+\.\d+\.\d+$/.test(feed?.version ?? '') && file && file.name === fileFor(feed.version, arch)
     && /^[0-9a-f]{64}$/.test(file.sha256 ?? '') && Number.isInteger(file.size) && file.size > 0 && file.size <= MAX_BYTES;
   if (!ok) throw new Error('The update information on GitHub is not valid.');
   return { version: feed.version, ...file };
@@ -34,7 +37,8 @@ async function teamIdentifier(bundle) {
 const plist = async (bundle, key) => (await run('/usr/bin/plutil', ['-extract', key, 'raw', path.join(bundle, 'Contents/Info.plist')])).stdout.trim();
 
 /** Why this copy cannot replace itself, or null if it can. */
-export function blocked(bundle) {
+export function blocked(bundle, windows = WINDOWS) {
+  if (windows) return bundle ? null : 'This copy runs from source, so it does not update itself.';
   if (!bundle?.endsWith('.app')) return 'This copy runs from source, so it does not update itself.';
   if (bundle.startsWith('/Volumes/') || bundle.includes('/AppTranslocation/')) return 'Move AIteam to your Applications folder and open it from there, so it can update itself.';
   try { fs.accessSync(path.dirname(bundle), fs.constants.W_OK); fs.accessSync(bundle, fs.constants.W_OK); } catch { return 'This Mac account may not change the Applications folder. Download the new version from GitHub.'; }
@@ -83,6 +87,7 @@ export class Updater {
     await pipeline(Readable.fromWeb(res.body), check, fs.createWriteStream(zip, { mode: 0o600 }));
     if (bytes !== size || hash.digest('hex') !== sha256) throw new Error('The download was damaged.');
 
+    if (WINDOWS) return zip; // its installer replaces this version
     const folder = path.join(this.dir, 'new');
     await run('/usr/bin/ditto', ['-xk', zip, folder]);
     fs.rmSync(zip);
@@ -101,6 +106,11 @@ export class Updater {
   /** Hands over to a small script that swaps the app once this process has ended. */
   install({ reopen }) {
     if (this.status.state !== 'ready') return false;
+    if (WINDOWS) {
+      spawn(this.staged, ['--updated', '/S', ...(reopen ? ['--force-run'] : [])], { detached: true, stdio: 'ignore' }).unref();
+      this.status = { state: 'installing' };
+      return true;
+    }
     const script = path.join(this.dir, 'install.sh'); // a copy, because the original is inside the app being replaced
     fs.copyFileSync(this.script, script);
     const log = fs.openSync(path.join(path.dirname(this.dir), 'update.log'), 'w', 0o600);

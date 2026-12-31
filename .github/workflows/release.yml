@@ -9,21 +9,24 @@ permissions:
 concurrency: release
 # GitHub sometimes has no Mac of one kind free and gives up after a while. Then the next kind is tried.
 jobs:
+  windows:
+    uses: ./.github/workflows/windows.yml
   first:
+    needs: windows
     uses: ./.github/workflows/build.yml
     with:
       mac: macos-latest
     secrets: inherit
   second:
-    needs: first
-    if: ${{ always() && needs.first.result != 'success' }}
+    needs: [windows, first]
+    if: ${{ always() && needs.windows.result == 'success' && needs.first.result != 'success' }}
     uses: ./.github/workflows/build.yml
     with:
       mac: macos-15
     secrets: inherit
   third:
-    needs: [first, second]
-    if: ${{ always() && needs.first.result != 'success' && needs.second.result != 'success' }}
+    needs: [windows, first, second]
+    if: ${{ always() && needs.windows.result == 'success' && needs.first.result != 'success' && needs.second.result != 'success' }}
     uses: ./.github/workflows/build.yml
     with:
       mac: macos-15-intel

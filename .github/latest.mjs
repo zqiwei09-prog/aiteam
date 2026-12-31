@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 
 const { version } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-const files = Object.fromEntries(['arm64', 'x64'].map((arch) => {
-  const name = `AIteam-${version}-${arch}.zip`;
+const files = Object.fromEntries(['arm64', 'x64', 'win-x64'].map((arch) => {
+  const name = `AIteam-${version}-${arch}.${arch.startsWith('win') ? 'exe' : 'zip'}`;
   const data = fs.readFileSync(`dist/${name}`);
   return [arch, { name, size: data.length, sha256: createHash('sha256').update(data).digest('hex') }];
 }));

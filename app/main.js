@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/store.js';
 import { createServer } from '../src/server.js';
-import { createGateway, Dialer, joinTeam, openToTeam, parseInvite, remoteLink } from '../src/net.js';
+import { createGateway, Dialer, joinTeam, openToTeam, parseInvite, parseInvites, remoteLink } from '../src/net.js';
 import { parseProxy } from '../src/proxy.js';
 import { runDemo } from '../src/demo.js';
 import { lanAddress, parseTeamLink } from './links.js';
@@ -21,9 +21,11 @@ import { LocalLibrary } from './library.js';
 import { textOf } from './extract.js';
 import { Voice } from './voice.js';
 import { Setup } from './setup.js';
-import { setLanguage, t as tr, tError } from '../public/i18n.js';
+import { WINDOWS, computerName, opensSafely, replaceFile } from './platform.js';
+import { setLanguage, setPlatform, t as tr, tError } from '../public/i18n.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const computer = { name: computerName(), platform: process.platform };
 const HELP_URL = 'https://github.com/zqiwei09-prog/aiteam';
 const FIRST_PORT = 4317;
 const UPDATE_EVERY = 4 * 60 * 60_000;
@@ -46,19 +48,20 @@ const local = {};
 function save(changes) {
   settings = { ...settings, ...changes };
   fs.writeFileSync(`${settingsFile}.new`, JSON.stringify(settings, null, 2), { mode: 0o600 });
-  fs.renameSync(`${settingsFile}.new`, settingsFile);
+  replaceFile(`${settingsFile}.new`, settingsFile);
 }
 
 /** API keys people typed in. They stay on this Mac, in a file only this account can read, and never go to the team. */
 const keys = {
   all() { try { return JSON.parse(fs.readFileSync(secretsFile, 'utf8')); } catch { return {}; } },
   get(id) { return this.all()[id]; },
-  set(id, value) { const next = { ...this.all(), [id]: value || undefined }; fs.writeFileSync(`${secretsFile}.new`, JSON.stringify(next), { mode: 0o600 }); fs.renameSync(`${secretsFile}.new`, secretsFile); },
+  set(id, value) { const next = { ...this.all(), [id]: value || undefined }; fs.writeFileSync(`${secretsFile}.new`, JSON.stringify(next), { mode: 0o600 }); replaceFile(`${secretsFile}.new`, secretsFile); },
 };
 /** "zh" or "en": what the person chose, or what the Mac speaks. */
 const language = () => settings.language ?? (/^zh/i.test(app.getPreferredSystemLanguages()[0] ?? '') ? 'zh' : 'en');
 
 function fullName() {
+  if (WINDOWS) { try { return execFileSync('powershell.exe', ['-NoProfile', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ([adsi]"WinNT://$env:USERDOMAIN/$env:USERNAME,user").FullName'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim().slice(0, 40) || os.userInfo().username; } catch { return os.userInfo().username; } }
   try { return execFileSync('/usr/bin/id', ['-F'], { encoding: 'utf8' }).trim().slice(0, 40) || os.userInfo().username; } catch { return os.userInfo().username; }
 }
 
@@ -165,23 +168,40 @@ const ACTIONS = {
     const invite = parseInvite(link);
     if (!invite) throw new Error('This does not contain an invitation. Copy the whole message your teammate sent and paste it here.');
     if (invite.node && (await net)?.id === invite.node) throw new Error('This invitation is for the team on this Mac, which you are already in.');
-    const { team, dialer } = await joinTeam(invite, name, { proxy: macProxy });
-    // Coming back to a team keeps its address, so agents that are set up already still find it.
-    const old = settings.teams.find((t) => (team.node ? t.node === team.node : t.url === team.url));
-    if (old && gateways.has(old.key)) { await stop(gateways.get(old.key)); gateways.delete(old.key); }
-    const entry = { ...team, key: old?.key ?? randomUUID(), port: old?.port };
-    entry.port = await startGateway(entry, dialer);
-    save({ teams: [...settings.teams.filter((t) => t !== old), entry] });
+    const entry = await enter(await joinTeam(invite, name, { proxy: macProxy, computer }));
     pendingInvite = null;
     showTeam(entry.key);
     runner.refresh();
+  },
+  /** For the same person on another computer: a link for every team they are in here. */
+  async linkComputer() {
+    const all = await Promise.all(teamLines().map((t) => call(t, 'human', 'computer-link', {}).then((x) => ({ name: t.name, ...x }), (err) => ({ name: t.name, error: err.status === 404 ? 'old' : err.message }))));
+    return { links: all.filter((x) => x.link), missed: all.filter((x) => !x.link) };
+  },
+  /** The other side of it: this computer becomes one more computer of a person who uses AIteam already. */
+  async addThisComputer(text) {
+    const links = parseInvites(text);
+    if (!links.length) throw new Error('There is no link in this. Copy the whole text from your other computer and paste it here.');
+    const own = (await net)?.id;
+    const done = [];
+    let problem;
+    for (const link of links) {
+      if (link.node && link.node === own) { problem ??= new Error('This link was made on this computer. Open it on your other one.'); continue; }
+      try { done.push(await enter(await joinTeam(link, undefined, { proxy: macProxy, computer, mine: true }))); } catch (err) { problem ??= err; }
+    }
+    if (!done.length) throw problem;
+    showTeam(done[0].key);
+    runner.refresh();
+    return { teams: done.map((t) => t.name), missed: links.length - done.length };
   },
   switchTeam(key) { if (teamList().some((t) => t.id === key)) showTeam(key); },
   newTeam() { showTeam(null); },
   async leaveTeam() {
     const team = active();
     if (!team) return;
-    await fetch(`http://localhost:${portOf(team)}/api/human/member-remove`, { method: 'POST', headers: { Authorization: `Bearer ${team.token}` }, body: JSON.stringify({ id: team.me }), signal: AbortSignal.timeout(12_000) }).catch(() => {});
+    const line = { url: `http://localhost:${portOf(team)}`, token: team.token };
+    // Somebody who uses other computers too only signs out here. A host before 0.7 knows nothing of that.
+    await call(line, 'human', 'sign-out', {}).catch((err) => err.status === 404 && call(line, 'human', 'member-remove', { id: team.me })).catch(() => {});
     save({ teams: settings.teams.filter((t) => t !== team) });
     runner.refresh();
     showTeam(hasOwn() ? 'own' : settings.teams[0]?.key ?? null);
@@ -249,7 +269,7 @@ const ACTIONS = {
     const team = chats.team();
     await chats.pull(team, String(task), String(title), (await call(team, 'human', 'context', { brief: String(task) })).outputs);
   },
-  previewShared: async ({ id, name }) => win.previewFile(await fetched(id, name)),
+  previewShared: async ({ id, name }) => look(await fetched(id, name)),
   revealShared: async ({ id, name }) => shell.showItemInFolder(await fetched(id, name)),
   answerAsk: ({ chat, ask, answer }) => chats.answer(chat, ask, answer),
   stopChat: (id) => chats.stop(id),
@@ -308,7 +328,7 @@ const ACTIONS = {
   async lookAt({ hash, name }) {
     const at = path.join(dataDir, 'shared', String(hash).replace(/[^0-9a-f]/g, ''), path.basename(String(name)));
     if (!fs.existsSync(at)) await download(chats.team(), String(hash), at);
-    win.previewFile(at);
+    look(at);
   },
 
   // Requests that repeat.
@@ -349,11 +369,28 @@ const ACTIONS = {
   usePicked: (task) => { if (pickedFolder) chats.useFolder(String(task), pickedFolder); pickedFolder = null; },
   forgetPicked: () => { pickedFolder = null; },
   files: (task) => chats.files(String(task)),
-  previewFile: ({ task, name }) => win.previewFile(chats.inside(String(task), name)),
-  openFile: ({ task, name }) => shell.openPath(chats.inside(String(task), name)),
+  previewFile: ({ task, name }) => look(chats.inside(String(task), name)),
+  openFile: ({ task, name }) => (WINDOWS ? look : shell.openPath)(chats.inside(String(task), name)),
   showFolder: (task) => { const at = chats.folder(String(task)); if (at) shell.openPath(at); },
   openLink: (url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); },
 };
+/** Shows a file. macOS has a preview for everything; Windows opens documents and pictures, and shows where the rest is. */
+function look(at) {
+  if (!WINDOWS) win.previewFile(at);
+  else if (opensSafely(at)) return shell.openPath(at).then((problem) => { if (problem) shell.showItemInFolder(at); });
+  else shell.showItemInFolder(at);
+  return undefined;
+}
+/** Keeps a team that was just joined. Coming back to one keeps its address, so agents that are set up already still find it. */
+async function enter({ team, dialer }) {
+  const old = settings.teams.find((t) => (team.node ? t.node === team.node : t.url === team.url));
+  if (old && gateways.has(old.key)) { await stop(gateways.get(old.key)); gateways.delete(old.key); }
+  // As a different person, the conversations and agents of before do not belong to it.
+  const entry = { ...team, key: old && old.me === team.me ? old.key : randomUUID(), port: old?.port };
+  entry.port = await startGateway(entry, dialer);
+  save({ teams: [...settings.teams.filter((t) => t !== old), entry] });
+  return entry;
+}
 const offered = new Map(); // files the person picked or dropped, by a name the page can use
 let pickedFolder = null;
 const placeIds = new Map(); // folders, which the page also knows only by a name of ours
@@ -430,7 +467,7 @@ function newWindow(options, webPreferences) {
 
 function showWindow() {
   if (win) { win.show(); return; }
-  win = newWindow({ titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 16 } },
+  win = newWindow(WINDOWS ? { autoHideMenuBar: true } : { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 16 } },
     { preload: path.join(root, 'app', 'preload.cjs'), additionalArguments: [`--aiteam=${encodeURIComponent(JSON.stringify(local))}`] });
   win.loadURL(address());
   // Agents and teammates still need this Mac after the window is closed, so keep running in the menu bar.
@@ -440,7 +477,7 @@ function showWindow() {
 function setBadge(count) {
   waiting = count;
   app.dock?.setBadge(waiting ? String(waiting) : '');
-  tray?.setTitle(waiting ? ` ${waiting}` : '');
+  if (WINDOWS) { win?.setOverlayIcon(waiting ? nativeImage.createFromPath(path.join(root, 'app', 'waiting.png')) : null, waiting ? String(waiting) : ''); tray?.setToolTip(waiting ? `AIteam (${waiting})` : 'AIteam'); } else tray?.setTitle(waiting ? ` ${waiting}` : '');
 }
 
 async function openDemo() {
@@ -478,14 +515,14 @@ function buildMenus() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'AIteam', submenu: [
       role('about', 'About AIteam'), { label: tr('Check for updates…'), click: guard(() => { showWindow(); win.webContents.send('go', 'settings'); return updater.check(); }) }, line,
-      { label: tr('Settings…'), accelerator: 'Cmd+,', click: open('settings') }, { label: tr('Show data in Finder'), click: () => shell.openPath(dataDir) }, line,
-      role('hide', 'Hide AIteam'), role('hideOthers', 'Hide others'), role('unhide', 'Show all'), line, role('quit', 'Quit AIteam')] },
+      { label: tr('Settings…'), accelerator: 'CmdOrCtrl+,', click: open('settings') }, { label: tr('Show data in Finder'), click: () => shell.openPath(dataDir) }, line,
+      ...(WINDOWS ? [] : [role('hide', 'Hide AIteam'), role('hideOthers', 'Hide others'), role('unhide', 'Show all'), line]), role('quit', 'Quit AIteam')] },
     { label: tr('Edit'), submenu: [role('undo', 'Undo'), role('redo', 'Redo'), line, role('cut', 'Cut'), role('copy', 'Copy'), role('paste', 'Paste'), role('pasteAndMatchStyle', 'Paste and match style'), role('delete', 'Delete'), role('selectAll', 'Select all')] },
     { label: tr('Team'), submenu: [
       ...teamList().map((x) => ({ label: x.name, type: 'radio', checked: x.active, click: guard(() => showTeam(x.id)) })), ...(teamList().length ? [line] : []),
       { label: tr('Allow unencrypted access from this network'), type: 'checkbox', checked: settings.share, enabled: hasOwn(), click: guard(toggleShare) }] },
     { label: tr('View'), submenu: [role('reload', 'Reload'), line, role('resetZoom', 'Actual size'), role('zoomIn', 'Zoom in'), role('zoomOut', 'Zoom out'), line, role('togglefullscreen', 'Full screen')] },
-    { role: 'windowMenu', label: tr('Window'), submenu: [role('minimize', 'Minimize'), role('zoom', 'Zoom'), line, role('front', 'Bring all to front')] },
+    { role: 'windowMenu', label: tr('Window'), submenu: [role('minimize', 'Minimize'), ...(WINDOWS ? [role('close', 'Close')] : [role('zoom', 'Zoom'), line, role('front', 'Bring all to front')])] },
     { role: 'help', label: tr('Help'), submenu: [{ label: tr('Watch the demo'), click: guard(openDemo) }, { label: tr('AIteam on GitHub'), click: () => shell.openExternal(HELP_URL) }] },
   ]));
   tray?.setContextMenu(Menu.buildFromTemplate([{ label: tr('Open AIteam'), click: showWindow }, ...(updater.status.state === 'ready' ? [{ label: tr`Restart to update to ${updater.status.version}`, click: ACTIONS.installUpdate }] : []), line, role('quit', 'Quit AIteam')]));
@@ -544,7 +581,7 @@ function startAgents() {
       return { key: 'own', name: store.snapshot().team, url: `http://localhost:${ownPort()}`, token: fs.readFileSync(keyFile, 'utf8') };
     },
   });
-  runner = new Runner({ teams: teamLines, chats, setup, memory: { load: () => settings, save } });
+  runner = new Runner({ teams: teamLines, chats, setup, memory: { load: () => settings, save }, computer });
   for (const name of ['list', 'chat', 'needs', 'finished']) chats.on(name, send({ list: 'chats' }[name] ?? name));
 }
 
@@ -555,10 +592,11 @@ async function begin() {
   migrate();
   if (settings.active === null && hasOwn()) save({ active: 'own' });
   // The app carries its own Node.js, so agents that start a local command need nothing else.
+  setPlatform(process.platform);
   setLanguage(language());
-  Object.assign(local, { language: language(), name: fullName(), mcp: [process.execPath, path.join(root, 'bin', 'aiteam.js'), 'mcp'], mcpEnv: { ELECTRON_RUN_AS_NODE: '1' } });
+  Object.assign(local, { platform: process.platform, computer: computer.name, language: language(), name: fullName(), mcp: [process.execPath, path.join(root, 'bin', 'aiteam.js'), 'mcp'], mcpEnv: { ELECTRON_RUN_AS_NODE: '1' } });
   updater = new Updater({
-    version: app.getVersion(), arch: process.arch, bundle: app.isPackaged ? path.resolve(process.execPath, '../../..') : null, dir: path.join(dataDir, 'update'),
+    version: app.getVersion(), arch: WINDOWS ? `win-${process.arch}` : process.arch, bundle: app.isPackaged ? path.resolve(process.execPath, WINDOWS ? '..' : '../../..') : null, dir: path.join(dataDir, 'update'),
     script: path.join(root, 'app', 'install-update.sh'), feed: process.env.AITEAM_UPDATES, // the feed is only changed by tests
     fetch: (...args) => session.fromPartition('updates').fetch(...args), // follows the Mac's proxy settings, unlike Node's own
     onChange: (status) => { win?.webContents.send('update', status); buildMenus(); },
@@ -574,9 +612,10 @@ async function begin() {
   if (settings.remote) openRemote().catch((err) => console.error('Remote access is off:', err));
   keepAwake();
 
-  const icon = nativeImage.createFromPath(path.join(root, 'app', 'trayTemplate.png'));
-  icon.setTemplateImage(true);
+  const icon = nativeImage.createFromPath(path.join(root, 'app', WINDOWS ? 'tray.png' : 'trayTemplate.png'));
+  if (!WINDOWS) icon.setTemplateImage(true);
   tray = new Tray(icon);
+  if (WINDOWS) tray.on('click', showWindow); // on a Mac, a click opens the menu
   tray.setToolTip('AIteam');
   buildMenus();
   showWindow();
@@ -593,7 +632,10 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   if (app.isPackaged && !process.env.AITEAM_DATA) app.setAsDefaultProtocolClient('aiteam');
   app.on('open-url', (event, url) => { event.preventDefault(); receiveInvite(url); });
-  app.on('second-instance', () => showWindow());
+  // Windows hands over a clicked invitation as an argument, to this copy or to the first one.
+  const linkIn = (argv) => { const link = argv.find((a) => a.startsWith('aiteam://')); if (link) receiveInvite(link); };
+  if (WINDOWS) { app.setAppUserModelId('io.github.zqiwei09-prog.aiteam'); linkIn(process.argv); }
+  app.on('second-instance', (_, argv) => { showWindow(); linkIn(argv); });
   app.on('activate', () => { if (server) showWindow(); });
   app.on('before-quit', (event) => {
     const busy = chats?.working() ?? [];

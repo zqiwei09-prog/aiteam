@@ -155,10 +155,10 @@ input:focus, textarea:focus, select:focus { outline: 2px solid color-mix(in srgb
 .strip, .demo-note { display: flex; align-items: center; gap: 9px; padding: 8px 24px; font-size: 13px; }
 .strip { background: var(--wait-bg); color: var(--wait); }
 .demo-note { background: var(--side); color: var(--soft); }
-.native .side-top { padding-top: 34px; }
-.native .sidebar::before { content: ""; position: absolute; inset: 0 auto auto 0; width: 248px; height: 42px; -webkit-app-region: drag; }
-.native .bar { -webkit-app-region: drag; }
-.native .bar :is(button, a, input, .menu, .tabs) { -webkit-app-region: no-drag; }
+.mac .side-top { padding-top: 34px; }
+.mac .sidebar::before { content: ""; position: absolute; inset: 0 auto auto 0; width: 248px; height: 42px; -webkit-app-region: drag; }
+.mac .bar { -webkit-app-region: drag; }
+.mac .bar :is(button, a, input, .menu, .tabs) { -webkit-app-region: no-drag; }
 
 /* ---- team ---- */
 .waiting ul { display: grid; gap: 2px; }
@@ -666,7 +666,7 @@ main .lamp.waiting { background: #f0a020; }
 .language-switch { position: absolute; top: 18px; right: 20px; display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: rgb(255 255 255 / .14); }
 .language-switch button { padding: 4px 12px; border: 0; border-radius: 7px; background: none; color: #fff; cursor: pointer; font-size: 13px; }
 .language-switch button[aria-pressed="true"] { background: #fff; color: #2536be; font-weight: 600; }
-.native .language-switch { -webkit-app-region: no-drag; }
+.mac .language-switch { -webkit-app-region: no-drag; }
 
 /* ---- workflow ---- */
 .task-tabs { display: flex; gap: 22px; padding: 0 24px; border-bottom: 1px solid var(--line); flex: none; }
@@ -830,8 +830,8 @@ main .lamp.waiting { background: #f0a020; }
 
 /* ---- welcome ---- */
 .welcome { min-height: 100%; display: grid; align-content: center; justify-items: center; gap: 26px; padding: 48px 20px; background: var(--shell); color: #fff; }
-.native .welcome { -webkit-app-region: drag; }
-.native .welcome :is(button, input, textarea, .choice) { -webkit-app-region: no-drag; }
+.mac .welcome { -webkit-app-region: drag; }
+.mac .welcome :is(button, input, textarea, .choice) { -webkit-app-region: no-drag; }
 .hello { max-width: 520px; display: grid; gap: 12px; justify-items: center; text-align: center; }
 .hello h1 { font-size: 30px; line-height: 1.15; font-weight: 700; letter-spacing: -.01em; text-wrap: balance; }
 .hello p { color: var(--shell-soft); font-size: 15.5px; text-wrap: pretty; }
@@ -894,7 +894,7 @@ main .lamp.waiting { background: #f0a020; }
   .new-task { margin: 0; }
   .side-scroll, .me, .jump, .update { display: none; }
   .side-top { flex: 1; margin: 0; }
-  .native .side-top { padding-top: 0; padding-left: 70px; }
+  .mac .side-top { padding-top: 0; padding-left: 70px; }
   .choice.two, .choices { grid-template-columns: 1fr; }
   .facts > div, .decisions li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
@@ -914,3 +914,5 @@ main .lamp.waiting { background: #f0a020; }
 .limit.high progress::-webkit-progress-value { background: var(--wait); }
 .limit.high b, .usage-line.high { color: var(--wait); }
 .usage-line { padding: 2px 10px 6px; color: var(--soft); }
+
+.welcome p > .button { color: var(--ink); }

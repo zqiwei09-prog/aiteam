@@ -1,5 +1,5 @@
 // How work moves: a task's workflow, the record of how it was done, handing over, and the pool of agents.
-import { html, t, plural, useState, useEffect, useRef, native, app, act, api, getToken, go, toast, openDialog, closeDialog, isAgent, isMe, nameOf, You, you, member, agent, task, toolOf, startable, outputsOf, stepsOf,
+import { html, t, plural, useState, useEffect, useRef, native, app, act, api, getToken, go, toast, openDialog, closeDialog, isAgent, isMe, isHere, placeName, nameOf, You, you, member, agent, task, toolOf, startable, outputsOf, stepsOf,
   ago, Icon, Avatar, Button, IconButton, Field, Menu, MenuItem, Empty } from './ui.js';
 import { tError } from './i18n.js';
 import { modelName } from './composer.js';
@@ -255,7 +255,7 @@ export const SHARES = { me: 'Only for me', team: 'Team agent' };
 
 /** An agent works for its owner. It can work for the whole team only if it is paid by use, not from one person's plan. */
 export function ShareMenu({ tool, value, onChange }) {
-  const a = toolOf(tool.split('/').at(-1));
+  const a = toolOf(tool.split('/').at(-1).split('@')[0]);
   const agree = () => openDialog('confirm', { title: t`Let the whole team give work to ${a.name}?`, action: t('Make it a team agent'), calm: true, run: () => onChange('team'),
     text: t('Everyone on the team can then start it without asking you. The work is paid with the API key on this Mac, so set a spending limit with its maker first. It works while this Mac is on, and you still answer its permission questions.') });
   const set = (mode) => (mode !== 'team' ? onChange(mode) : a?.byKey ? agree() : openDialog('team-agent', { tool: a.id, then: agree }));
@@ -267,12 +267,12 @@ export function Pool() {
   const list = startable();
   if (!list.length) return null;
   const busy = (w) => s.runs.find((r) => r.status === 'running' && agent(r.by)?.owner === w.member && r.product === w.product);
-  return html`<section><h2>Agents this team can use <small>${plural(list.length, '{0} ready', '{0} ready')}</small></h2><ul class="pool">${list.sort((a, b) => isMe(b.member) - isMe(a.member) || a.name.localeCompare(b.name)).map((w) => {
+  return html`<section><h2>Agents this team can use <small>${plural(list.length, '{0} ready', '{0} ready')}</small></h2><ul class="pool">${list.sort((a, b) => isHere(b.id) - isHere(a.id) || isMe(b.member) - isMe(a.member) || a.name.localeCompare(b.name)).map((w) => {
     const run = busy(w);
     const here = member(w.member)?.presence !== 'offline';
-    return html`<li key=${w.id}><${Avatar} id=${w.id} size=${30} presence=${false} /><div><b>${nameOf(w.id)}</b><small>${w.product}, ${isMe(w.member) ? t('on this Mac') : t`on ${nameOf(w.member)}’s computer`}</small></div>
+    return html`<li key=${w.id}><${Avatar} id=${w.id} size=${30} presence=${false} /><div><b>${nameOf(w.id)}</b><small>${w.product}, ${isHere(w.id) ? t('on this Mac') : isMe(w.member) ? t`on ${placeName(w.id)}` : t`on ${nameOf(w.member)}’s computer`}</small></div>
       <span class="pool-state ${run ? 'working' : ''}">${run ? t`Working on ${task(run.brief)?.title}` : !here ? t`${nameOf(w.member)} is offline` : t('Free')}</span>
-      ${isMe(w.member) && native && !s.info.demo ? html`<${ShareMenu} tool=${w.id} value=${w.share} onChange=${(mode) => native.sharing({ tool: w.tool, mode })} />` : html`<small class="pool-share">${t(SHARES[w.share] ?? SHARES.me)}</small>`}
+      ${isHere(w.id) && native && !s.info.demo ? html`<${ShareMenu} tool=${w.id} value=${w.share} onChange=${(mode) => native.sharing({ tool: w.tool, mode })} />` : html`<small class="pool-share">${t(SHARES[w.share] ?? SHARES.me)}</small>`}
       <${Button} kind="small" onClick=${() => { app.pickNext = w.id; go('new'); }}>Give work<//></li>`;
   })}</ul></section>`;
 }

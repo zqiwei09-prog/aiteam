@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { redactDeep } from './redact.js';
-import { RuleError, list, text } from './rules.js';
+import { RuleError, describeComputer, list, text } from './rules.js';
 import { Library } from './library.js';
 import { FREE_RUNS, Work } from './work.js';
 
@@ -21,6 +21,8 @@ const FEED = new Set(['member.added', 'member.removed', 'agent.connected', 'agen
   'decision.made', 'conflict.opened', 'conflict.settled', 'question.asked', 'question.answered', 'question.escalated', 'gate.requested', 'gate.decided', 'delivery.made', 'delivery.reviewed',
   'handover.made', 'handover.answered', 'stage.done', 'job.asked', 'brief.phase', 'page.saved', 'skill.saved', 'plugin.saved']);
 
+const LINK_MINUTES = 10;
+const FIRST = 'first'; // how the computer somebody joined with is called
 const hash = (token) => createHash('sha256').update(token).digest('hex');
 const newToken = (prefix) => prefix + randomBytes(24).toString('base64url');
 
@@ -69,6 +71,8 @@ class Base extends EventEmitter {
     this.feed = [];
     this.team = null;
     this.invite = null;
+    this.computers = new Map(); // the further computers people use; the first one of each belongs to the member itself
+    this.links = new Map(); // links that sign a person in on another computer; never written to disk
     this.live = new Map(); // who is here right now; never written to disk
     this.pulse = new Map(); // last call from each agent; never written to disk
     this.beats = new Map(); // what AIteam on the agent's own computer sees it doing; never written to disk
@@ -127,7 +131,9 @@ class Base extends EventEmitter {
     const patch = (map, id, changes) => Object.assign(map.get(id), changes, { updated: seq });
     switch (type) {
       case 'member.added': put(this.members, 'm', {}); break;
-      case 'member.removed': patch(this.members, data.id, { removed: true, tokenHash: null }); break;
+      case 'member.removed': patch(this.members, data.id, { removed: true, tokenHash: null }); for (const c of this.computers.values()) if (c.member === data.id) this.computers.delete(c.id); break;
+      case 'computer.linked': put(this.computers, 'k', {}); break;
+      case 'computer.removed': if (data.id === FIRST) patch(this.members, data.member, { tokenHash: null, tools: [], signedOut: true }); else this.computers.delete(data.id); break;
       case 'member.status': patch(this.members, by, { status: data.text, statusAt: at }); break;
       case 'team.named': this.team = data.name; break;
       case 'invite.created': this.invite = data; break;
@@ -183,7 +189,7 @@ class Base extends EventEmitter {
         if (data.verdict === 'accepted') for (const a of this.agents.values()) if (a.status?.brief === d.brief) a.status = null;
         break;
       }
-      case 'member.tools': patch(this.members, by, { tools: data.tools }); break;
+      case 'member.tools': patch(data.computer ? this.computers : this.members, data.computer || by, { tools: data.tools, ...(data.about && (data.computer ? data.about : { computer: data.about })) }); break;
       case 'handover.made': put(this.handovers, 'h', { status: 'open' }); patch(this.briefs, data.brief, { lead: data.to, status: 'assigned' }); break;
       case 'handover.answered': {
         const h = patch(this.handovers, data.id, { status: data.verdict, answer: data.note, answeredAt: at });
@@ -240,11 +246,58 @@ class Base extends EventEmitter {
     this.commit('invite.reset', member, {});
   }
 
-  join({ secret, name }) {
+  join({ secret, name, computer, mine }) {
+    const linked = this.addComputer({ secret, computer });
+    if (linked) return linked;
+    const known = this.invite && this.invite.expires > this.now() && hash(String(secret)) === hash(this.invite.secret);
+    if (mine) throw new RuleError(known ? 'This is an invitation for somebody new. On the computer you already use, open Settings, choose “Add another computer” and copy the link from there.' : 'This link has expired or was already used. Make a new one on the computer you already use.', 403);
     const label = text(name, 'name', { max: 40 });
     if (!this.invite || this.invite.expires <= this.now() || hash(String(secret)) !== hash(this.invite.secret)) throw new RuleError('This invitation has expired or was reset. Ask your teammate for a new one.', 403);
-    if (this.taken(label)) throw new RuleError(`Someone called "${label}" is already on this team. Add an initial or surname.`, 409);
+    if (this.taken(label)) throw new RuleError(`Someone called "${label}" is already on this team. If that is you, go back and choose “I already use AIteam”. Otherwise add an initial or surname.`, 409);
     return this.addMember(label);
+  }
+
+  // ---- one person, several computers --------------------------------------
+
+  /** The computers of a person, as [{ id, name, platform, at }]. The first one has no record of its own. */
+  computersOf(member) {
+    const m = this.members.get(member);
+    return [...(m.signedOut ? [] : [{ id: FIRST, name: m.computer?.name ?? '', platform: m.computer?.platform ?? '', at: m.at }]), ...[...this.computers.values()].filter((c) => c.member === member).map(({ id, name, platform, at }) => ({ id, name, platform, at }))];
+  }
+  /** A secret that signs this person in on one more computer. It works once, for ten minutes. */
+  linkComputer(member) {
+    for (const [k, l] of this.links) if (l.member === member || l.expires <= this.now()) this.links.delete(k);
+    if (this.computersOf(member).length >= 10) throw new RuleError('You already use AIteam on ten computers. Remove one first.', 409);
+    const secret = randomBytes(16).toString('hex');
+    const expires = this.now() + LINK_MINUTES * 60_000;
+    this.links.set(hash(secret), { member, expires });
+    return { secret, expires };
+  }
+  addComputer({ secret, computer }) {
+    const link = this.links.get(hash(String(secret)));
+    if (!link) return null;
+    this.links.delete(hash(String(secret)));
+    if (link.expires <= this.now() || this.members.get(link.member)?.removed) return null;
+    const token = newToken('ath_');
+    const id = this.nextId('k');
+    this.commit('computer.linked', link.member, { id, member: link.member, ...describeComputer(computer), tokenHash: hash(token) });
+    return { id: link.member, token, computer: id };
+  }
+  /** Signs a person out on one of their computers, for example a lost one. Its agents stop working. */
+  removeComputer(member, { id }) {
+    const mine = this.computersOf(member);
+    if (!mine.some((c) => c.id === id)) throw new RuleError('This computer is not signed in any more.', 404);
+    if (member === this.owner && id === FIRST) throw new RuleError('This computer hosts the team, so it cannot be removed.', 409);
+    if (mine.length === 1) throw new RuleError('This is your only computer. Leave the team instead.', 409);
+    for (const j of this.jobs.values()) if (j.to === member && ['asked', 'running'].includes(j.status) && (this.placeOf(j.worker) || FIRST) === id) this.cancelJob(member, { id: j.id });
+    for (const a of this.agents.values()) if (a.owner === member && !a.revoked && a.computer !== null && (a.computer ?? FIRST) === id) this.commit('agent.revoked', member, { id: a.id });
+    this.commit('computer.removed', member, { id, member });
+  }
+  /** Leaves the team, or only this computer if the person still uses others. */
+  signOut(member, computer) {
+    if (this.computersOf(member).length > 1) { this.removeComputer(member, { id: computer || FIRST }); return { left: false }; }
+    this.removeMember(member, { id: member });
+    return { left: true };
   }
 
   taken(label) {
@@ -305,19 +358,20 @@ class Base extends EventEmitter {
     if (before?.state !== state) this.emit('presence');
   }
 
-  addAgent(owner, { name, client, reuse }) {
+  /** `computer` is where the agent runs, or null for one that was connected by hand and can be anywhere. */
+  addAgent(owner, { name, client, reuse }, computer = null) {
     const label = text(name, 'name', { max: 40 });
     // An agent the same person added long ago and never used gives its place to the new one.
     const old = reuse && [...this.agents.values()].find((a) => a.name === label && a.owner === owner && !a.connected && !a.revoked && this.now() - a.at > 3600_000);
     if (old) {
       const token = newToken('ata_');
-      this.commit('agent.added', owner, { id: old.id, name: label, client: text(client, 'client', { max: 40 }), owner, tokenHash: hash(token) });
+      this.commit('agent.added', owner, { id: old.id, name: label, client: text(client, 'client', { max: 40 }), owner, computer, tokenHash: hash(token) });
       return { id: old.id, token };
     }
     if (this.taken(label)) throw new RuleError(`The name "${label}" is already used in this team.`, 409);
     const token = newToken('ata_');
     const id = this.nextId('a');
-    this.commit('agent.added', owner, { id, name: label, client: text(client, 'client', { max: 40 }), owner, tokenHash: hash(token) });
+    this.commit('agent.added', owner, { id, name: label, client: text(client, 'client', { max: 40 }), owner, computer, tokenHash: hash(token) });
     return { id, token };
   }
 
@@ -334,7 +388,8 @@ class Base extends EventEmitter {
   authenticate(token) {
     if (!token) return null;
     const h = hash(token);
-    for (const m of this.members.values()) if (m.tokenHash === h) return { kind: 'member', id: m.id };
+    for (const m of this.members.values()) if (m.tokenHash === h) return { kind: 'member', id: m.id, computer: '' };
+    for (const c of this.computers.values()) if (c.tokenHash === h) return { kind: 'member', id: c.member, computer: c.id };
     for (const a of this.agents.values()) if (a.tokenHash === h) return { kind: 'agent', id: a.id };
     return null;
   }
@@ -836,7 +891,7 @@ class Base extends EventEmitter {
   }
 
   snapshot() {
-    const strip = ({ tokenHash, seen, ...rest }) => rest;
+    const strip = ({ tokenHash, seen, computer, ...rest }) => rest; // what somebody's computers are called is their own business
     const all = (map) => [...map.values()];
     const routed = (x) => (x.status === 'open' ? { ...x, for: this.responsible(x) } : x);
     return {

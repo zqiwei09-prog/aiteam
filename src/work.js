@@ -1,6 +1,6 @@
 // How work moves through a team: handing tasks to people, workflows, asking each other's agents for help,
 // stage results, files, and a record of what every agent did. Added to Store, which keeps the event log.
-import { RuleError, list, text } from './rules.js';
+import { RuleError, describeComputer, list, text } from './rules.js';
 
 export const FREE_RUNS = 20; // how often agents may start agents on one task before a person has to allow more
 export const MAX_ROUNDS = 3; // how often a check may send work back before a person looks at it
@@ -8,6 +8,8 @@ const MAX_JOB_DEPTH = 3;
 // An agent works for its owner, or for the whole team. Up to 0.6.2 there was also 'ask': for others after a question.
 export const SHARE = ['me', 'ask', 'team'];
 const STEP_KINDS = ['work', 'check'];
+/** "m2/claude" is the Claude on the computer a person joined with, "m2/claude@k1" the one on another of their computers. */
+const partsOf = (id) => { const [, member, tool, place = ''] = /^([^/]*)\/([^@]*)(?:@(.*))?$/.exec(String(id ?? '')) ?? []; return { member, tool, place }; };
 const TOOL_ID = /^[a-z0-9-]{1,30}$/;
 const LIVE_STEPS = 6;
 const LOST_AFTER_MS = 4 * 60_000;
@@ -29,24 +31,32 @@ export const Work = (Base) => class extends Base {
   // ---- the agents a team can use -------------------------------------------
 
   /** Each person's app tells which agents are ready on that computer, and who may use them. */
-  setTools(member, { tools }) {
+  setTools(member, { tools, computer }, place = '') {
     const next = list(tools, 'tools', 20).map((t) => {
       if (!TOOL_ID.test(t?.id ?? '')) throw new RuleError('Unknown agent.');
       return { id: t.id, name: text(t.name, 'name', { max: 40 }), product: text(t.product, 'product', { max: 40 }), ready: Boolean(t.ready), share: SHARE.includes(t.share) ? t.share : 'me' };
     });
-    if (JSON.stringify(next) !== JSON.stringify(this.members.get(member).tools ?? [])) this.commit('member.tools', member, { tools: next });
+    const now = place ? this.computers.get(place) : this.members.get(member);
+    const about = computer ? describeComputer(computer) : undefined;
+    const known = place ? { name: now.name, platform: now.platform } : now.computer;
+    if (JSON.stringify(next) !== JSON.stringify(now.tools ?? []) || (about && JSON.stringify(about) !== JSON.stringify(known))) this.commit('member.tools', member, { tools: next, ...(place && { computer: place }), about });
   }
 
-  /** "m2/claude" is the Claude on that person's computer. */
+  placeOf(id) { return partsOf(id).place; }
   worker(id) {
-    const [m, tool] = String(id ?? '').split('/');
+    const { member: m, tool, place } = partsOf(id);
     const who = this.members.get(m);
-    const t = who && !who.removed && who.tools?.find((x) => x.id === tool);
-    return t ? { ...t, id: `${m}/${tool}`, tool, member: m, name: `${first(who.name)}’s ${t.name}` } : null;
+    if (!who || who.removed) return null;
+    const where = place ? this.computers.get(place) : who;
+    const t = (!place || where?.member === m) && where?.tools?.find((x) => x.id === tool);
+    return t ? { ...t, id: `${m}/${tool}${place && `@${place}`}`, tool, member: m, place, name: `${first(who.name)}’s ${t.name}${place && ` (${where.name})`}` } : null;
   }
-  workers() { return [...this.members.values()].filter((m) => !m.removed).flatMap((m) => (m.tools ?? []).map((t) => this.worker(`${m.id}/${t.id}`))); }
+  workers() {
+    return [...this.members.values()].filter((m) => !m.removed).flatMap((m) => [{ id: '', tools: m.tools }, ...[...this.computers.values()].filter((c) => c.member === m.id)]
+      .flatMap((c) => (c.tools ?? []).map((t) => this.worker(`${m.id}/${t.id}${c.id && `@${c.id}`}`))));
+  }
   /** The person behind a member, an agent or a pooled agent. */
-  personOf(id) { return this.members.has(id) ? id : this.agents.get(id)?.owner ?? (String(id).includes('/') ? id.split('/')[0] : null); }
+  personOf(id) { return this.members.has(id) ? id : this.agents.get(id)?.owner ?? (String(id).includes('/') ? partsOf(id).member : null); }
 
   /** Somebody's own agent uses up that person's plan, so others give work to the person, who decides which agent does it. */
   mayUse(w, by) { return w.share !== 'me' || this.personOf(by) === w.member; }
@@ -67,7 +77,7 @@ export const Work = (Base) => class extends Base {
   /** An agent that is already on a task belongs to a tool in the pool, which can be started again. */
   pooled(id) {
     const a = this.agents.get(id);
-    return this.workers().find((w) => a && w.member === a.owner && w.product === a.client)?.id ?? id;
+    return this.workers().find((w) => a && w.member === a.owner && w.product === a.client && w.place === (a.computer && a.computer !== 'first' ? a.computer : ''))?.id ?? id;
   }
 
   /** Who can be given work by this person or their agents. */
@@ -103,14 +113,16 @@ export const Work = (Base) => class extends Base {
     const from = this.isHuman(j.by) || this.agents.has(j.by) ? this.personOf(j.by) : null;
     return from !== j.to && this.worker(j.worker)?.share !== 'team';
   }
-  myJob(member, id, states) {
+  /** `place` is the computer that calls, so that only the one with this agent takes the work. */
+  myJob(member, id, states, place) {
     const j = this.find(this.jobs, id, 'job');
     if (j.to !== member) throw new RuleError('Only the owner of this agent can do this.', 403);
+    if (place !== undefined && place !== this.placeOf(j.worker)) throw new RuleError('This agent is on another computer.', 403);
     if (!states.includes(j.status)) throw new RuleError('This was already dealt with.', 409);
     return j;
   }
-  takeJob(member, { id }) { this.myJob(member, id, ['asked']); this.commit('job.changed', member, { id, status: 'running' }); }
-  jobAgent(member, { id, agent, run }) { this.myJob(member, id, ['running']); this.commit('job.changed', member, { id, agent: this.agents.get(agent)?.owner === member ? agent : undefined, run }); }
+  takeJob(member, { id }, place) { this.myJob(member, id, ['asked'], place); this.commit('job.changed', member, { id, status: 'running' }); }
+  jobAgent(member, { id, agent, run }, place) { this.myJob(member, id, ['running'], place); this.commit('job.changed', member, { id, agent: this.agents.get(agent)?.owner === member ? agent : undefined, run }); }
   declineJob(member, { id, reason }) {
     const j = this.myJob(member, id, ['asked']);
     this.commit('job.changed', member, { id, status: 'declined', reason: text(reason, 'reason', { max: 500, required: false }) });
@@ -122,10 +134,10 @@ export const Work = (Base) => class extends Base {
     this.commit('job.changed', member, { id, status: 'cancelled' });
     if (j.item) this.block(j.item, `${this.nameOf(member)} stopped it.`);
   }
-  endJob(member, { id, ok, reply, outputs, verdict }) {
+  endJob(member, { id, ok, reply, outputs, verdict }, place) {
     const j = this.find(this.jobs, id, 'job');
     if (j.status === 'cancelled') return;
-    this.myJob(member, id, ['running']);
+    this.myJob(member, id, ['running'], place);
     const words = text(reply, 'reply', { max: 8000, required: false });
     this.commit('job.changed', member, { id, status: ok ? 'done' : 'failed', reply: words });
     if (!j.item || !this.items.has(j.item) || this.briefs.get(j.brief).status === 'done') return;
@@ -286,7 +298,7 @@ export const Work = (Base) => class extends Base {
     const order = steps.map((s) => s.id);
     // Agents are kept by kind, so whoever uses the workflow gets their own.
     const id = this.nextId('t');
-    this.commit('template.saved', member, { id, name: text(name, 'name', { max: 60 }), steps: steps.map((s) => ({ text: s.text, how: s.how ?? '', kind: s.kind ?? 'work', who: String(s.owner ?? '').includes('/') ? s.owner.split('/')[1] : null, after: (s.after ?? []).map((a) => order.indexOf(a) + 1).filter(Boolean) })) });
+    this.commit('template.saved', member, { id, name: text(name, 'name', { max: 60 }), steps: steps.map((s) => ({ text: s.text, how: s.how ?? '', kind: s.kind ?? 'work', who: String(s.owner ?? '').includes('/') ? partsOf(s.owner).tool : null, after: (s.after ?? []).map((a) => order.indexOf(a) + 1).filter(Boolean) })) });
     return { id };
   }
   removeTemplate(member, { id }) { this.find(this.templates, id, 'workflow'); this.commit('template.removed', member, { id }); }

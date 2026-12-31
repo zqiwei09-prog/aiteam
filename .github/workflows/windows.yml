@@ -1,0 +1,35 @@
+# Builds the Windows installer, installs it, and tries it out. release.yml publishes the result.
+name: windows
+on:
+  push:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  windows:
+    # A release calls this workflow itself.
+    if: github.event_name != 'push' || github.workflow == 'release' || github.ref != 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist:win
+      - name: Install it and try it out
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/AIteam-*-win-x64.exe).FullName
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\AIteam\AIteam.exe"
+          if (-not (Test-Path $app)) { Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Depth 1; throw 'The app was not installed.' }
+          node .github/smoke.mjs $app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows
+          path: |
+            dist/AIteam-*-win-x64.exe
+            smoke/*.png

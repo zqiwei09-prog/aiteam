@@ -20,12 +20,16 @@ test('update information is checked field by field', () => {
   assert.throws(() => readFeed(good, 'x64'));
   for (const change of [{ name: '../../evil.zip' }, { size: -1 }, { size: 1e12 }, { sha256: 'nope' }]) assert.throws(() => readFeed({ ...good, files: { arm64: { ...good.files.arm64, ...change } } }, 'arm64'));
   assert.throws(() => readFeed({ ...good, version: '1.2.3; rm' }, 'arm64'));
+  const windows = { version: '1.2.3', files: { ...good.files, 'win-x64': { name: 'AIteam-1.2.3-win-x64.exe', size: 10, sha256: 'b'.repeat(64) } } };
+  assert.equal(readFeed(windows, 'win-x64').name, 'AIteam-1.2.3-win-x64.exe');
+  assert.equal(readFeed(windows, 'arm64').name, 'AIteam-1.2.3-arm64.zip');
 });
 
 test('a copy that cannot replace itself says why', () => {
   assert.match(blocked(null), /from source/);
-  assert.match(blocked('/Volumes/AIteam/AIteam.app'), /Applications/);
-  assert.match(blocked('/private/var/folders/x/AppTranslocation/y/d/AIteam.app'), /Applications/);
+  assert.match(blocked('/Volumes/AIteam/AIteam.app', false), /Applications/);
+  assert.match(blocked('/private/var/folders/x/AppTranslocation/y/d/AIteam.app', false), /Applications/);
+  assert.equal(blocked('C:\\Users\\lin\\AppData\\Local\\Programs\\AIteam', true), null);
 });
 
 test('a damaged download is refused and never offered', async () => {

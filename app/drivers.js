@@ -9,13 +9,13 @@
 //   limits {plan, windows}   how much of the plan is used, as [{minutes, name, used, resets}]; used is 0 to 100
 //   done {}               the agent has finished its turn
 //   problem {text, signIn}  the turn failed; signIn is true when the person has to sign in first
-import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { TOOLS } from '../src/mcp.js';
+import { WINDOWS, endAll, start } from './platform.js';
 
 const SIGN_IN = /not logged in|log ?in|authenticat|sign ?in|unauthorized|api key|\b401\b|credential/i;
 const NO_MODEL = /model_not_found|model_not_in_accessible_catalog|model\b.*\b(?:is not supported when using|does not exist or you do not have access)/i;
@@ -44,7 +44,7 @@ class Program extends EventEmitter {
     this.waiting = new Map();
     this.count = 0;
     this.errors = '';
-    this.child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    this.child = start(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child.on('error', (err) => this.end(err.message));
     this.child.stdin.on('error', () => {}); // it has quit; "close" says so
     this.child.stderr.on('data', (d) => { this.errors = (this.errors + d).slice(-4000); });
@@ -87,9 +87,9 @@ class Program extends EventEmitter {
   kill() {
     if (this.ended) return;
     const { pid } = this.child;
-    const send = (signal) => { try { process.kill(-pid, signal); } catch { /* already gone */ } };
-    send('SIGTERM');
-    setTimeout(() => { if (!this.ended) send('SIGKILL'); }, 3000).unref();
+    if (!pid) return; // it never started
+    endAll(pid);
+    setTimeout(() => { if (!this.ended) endAll(pid, true); }, 3000).unref();
   }
 }
 
@@ -103,7 +103,7 @@ class Program extends EventEmitter {
 class Driver extends EventEmitter {
   constructor(options) { super(); Object.assign(this, { mode: 'folder', places: [], plugins: [], ...options }); this.asks = new Map(); }
   /** Is this path in a folder the agent may read, or change? */
-  within(at, write = false) { const to = real(at); return [{ path: this.cwd, write: true }, ...this.places].some((p) => { const from = real(p.path); return (p.write || !write) && (to === from || to.startsWith(from + path.sep)); }); }
+  within(at, write = false) { const same = (p) => (WINDOWS ? p.toLowerCase() : p); const to = same(real(at)); return [{ path: this.cwd, write: true }, ...this.places].some((p) => { const from = same(real(p.path)); return (p.write || !write) && (to === from || to.startsWith(from + path.sep)); }); }
   run(args) {
     this.program = new Program({ command: this.bin, args, cwd: this.cwd, env: this.env });
     this.program.on('message', (m) => { try { this.hear(m); } catch (err) { console.error('Could not read a message from the agent:', err); } });
@@ -127,6 +127,9 @@ class Driver extends EventEmitter {
 const CLAUDE_STEPS = { Read: 'read', Glob: 'search', Grep: 'search', LS: 'read', Write: 'edit', Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Bash: 'run', WebFetch: 'web', WebSearch: 'web', Agent: 'think', Task: 'think', Skill: 'think' };
 
 const choices = (...ids) => ids.map((id) => ({ id, name: id[0].toUpperCase() + id.slice(1) }));
+
+/** An absolute path in Claude Code's rules begins with two slashes, and a drive is written as a folder: //c/Users/… */
+export const rulePath = (at) => `/${at.replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`).replace(/\\/g, '/')}`;
 
 const CLAUDE_WINDOWS = { five_hour: [300], seven_day: [10080], seven_day_opus: [10080, 'Opus'], seven_day_sonnet: [10080, 'Sonnet'] };
 /** Adds up what Claude Code counted for every model it used. */
@@ -160,7 +163,7 @@ export class ClaudeDriver extends Driver {
       ...(this.model ? ['--model', this.model] : []), ...(this.effort ? ['--effort', this.effort] : []),
       ...this.places.flatMap((p) => ['--add-dir', p.path]),
       '--append-system-prompt', this.introduction, '--mcp-config', this.config, '--allowedTools', 'mcp__aiteam',
-      '--disallowedTools', ['AskUserQuestion', ...(this.mode === 'read' ? ['Write', 'Edit', 'NotebookEdit', 'Bash'] : []), ...this.places.filter((p) => !p.write).map((p) => `Edit(/${p.path}/**)`)].join(',')]);
+      '--disallowedTools', ['AskUserQuestion', ...(this.mode === 'read' ? ['Write', 'Edit', 'NotebookEdit', 'Bash'] : []), ...this.places.filter((p) => !p.write).map((p) => `Edit(${rulePath(p.path)}/**)`)].join(',')]);
     this.spent = this.resume ? null : claudeTotal(); // an old conversation goes on counting from where it was
     this.look();
   }
@@ -204,7 +207,12 @@ export class ClaudeDriver extends Driver {
     });
   }
   respond(id, answer) { this.asks.get(id)?.(answer); this.asks.delete(id); }
-  stop() { if (this.program && !this.program.ended) { try { process.kill(this.program.child.pid, 'SIGINT'); } catch { /* gone */ } } }
+  stop() {
+    if (!this.running) return;
+    // Windows has no signal that a program could answer by finishing politely.
+    if (WINDOWS) { this.program.write({ type: 'control_request', request_id: `stop-${Date.now()}`, request: { subtype: 'interrupt' } }); return; }
+    try { process.kill(this.program.child.pid, 'SIGINT'); } catch { /* gone */ }
+  }
 }
 
 export function describeClaude(name, input = {}, cwd = '') {

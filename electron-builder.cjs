@@ -14,16 +14,17 @@ module.exports = {
   productName: 'AIteam',
   copyright: 'Apache 2.0',
   files: ['app', 'bin', 'src', 'public', '!node_modules/@number0/iroh/{src,test,Cargo.toml,build.rs}',
-    '!node_modules/node-pty/{src,deps,scripts,third_party,binding.gyp}', '!node_modules/node-pty/prebuilds/win32-*', '!node_modules/node-pty/build'],
-  electronLanguages: ['en', 'zh_CN'],
+    '!node_modules/node-pty/{src,deps,scripts,third_party,binding.gyp}', '!node_modules/node-pty/build'],
   artifactName: 'AIteam-${version}-${arch}.${ext}',
   protocols: [{ name: 'AIteam invitation', schemes: ['aiteam'] }],
-  extraResources: [{ from: 'build/native/aiteam-voice', to: 'aiteam-voice' }, { from: 'build/InfoPlist.zh.strings', to: 'zh_CN.lproj/InfoPlist.strings' }],
   asarUnpack: ['node_modules/@number0/**', 'node_modules/node-pty/**'],
   forceCodeSigning: signed,
   mac: {
     category: 'public.app-category.productivity',
     icon: 'build/icon.png',
+    electronLanguages: ['en', 'zh_CN'],
+    files: ['!node_modules/node-pty/prebuilds/win32-*/**', '!node_modules/@number0/iroh-win32-*/**', '!app/{tray,waiting}.png'],
+    extraResources: [{ from: 'build/native/aiteam-voice', to: 'aiteam-voice' }, { from: 'build/InfoPlist.zh.strings', to: 'zh_CN.lproj/InfoPlist.strings' }],
     // People download the dmg. Installed copies update themselves from the zip.
     target: ['dmg', 'zip'].map((target) => ({ target, arch: ['arm64', 'x64'] })),
     extendInfo: { NSLocalNetworkUsageDescription: 'AIteam connects teammates and their agents on your network.', NSMicrophoneUsageDescription: 'AIteam writes down what you say while the microphone button is on.', NSSpeechRecognitionUsageDescription: 'AIteam turns what you say into text for your message.' },
@@ -31,6 +32,15 @@ module.exports = {
       ? { hardenedRuntime: true, notarize: true, entitlements: 'build/entitlements.plist', entitlementsInherit: 'build/entitlements.plist' }
       : { identity: '-', hardenedRuntime: false, notarize: false }),
   },
+  // Installs for one person, without administrator rights, so AIteam can also update itself.
+  win: {
+    icon: 'build/icon.png',
+    electronLanguages: ['en-US', 'zh-CN'],
+    files: ['!node_modules/node-pty/prebuilds/{darwin-*,win32-arm64}/**', '!node_modules/@number0/iroh-{darwin,linux}-*/**', '!app/trayTemplate*.png'],
+    target: [{ target: 'nsis', arch: ['x64'] }],
+    artifactName: 'AIteam-${version}-win-${arch}.${ext}',
+  },
+  nsis: { oneClick: true, perMachine: false, deleteAppDataOnUninstall: false, installerLanguages: ['en_US', 'zh_CN'] },
   dmg: {
     title: 'AIteam',
     window: { width: 560, height: 360 },

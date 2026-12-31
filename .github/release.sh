@@ -22,6 +22,7 @@ else
   cat .github/release-notes-unsigned.md >> "$notes"
 fi
 
+mv from-windows/dist/AIteam-*-win-x64.exe dist/
 node .github/latest.mjs
-(cd dist && shasum -a 256 *.dmg *.zip > SHA256SUMS.txt)
-gh release create "$TAG" dist/*.dmg dist/*.zip dist/latest.json dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "AIteam ${TAG#v}" --notes-file "$notes"
+(cd dist && shasum -a 256 *.dmg *.zip *.exe > SHA256SUMS.txt)
+gh release create "$TAG" dist/*.dmg dist/*.zip dist/*.exe dist/latest.json dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "AIteam ${TAG#v}" --notes-file "$notes"

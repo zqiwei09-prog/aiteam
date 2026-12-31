@@ -1,9 +1,9 @@
 // The app's own line to a team's server, for whatever happens without a window: listening for work and moving files.
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { markForeign, replaceFile } from './platform.js';
 
 const QUIET_MS = 25_000; // the server says something every 8 seconds
 const RETRY_MS = 3_000;
@@ -32,16 +32,13 @@ export async function uploadLoose(team, bytes, name) {
   return out;
 }
 
-/** Tells macOS that a file came from another computer, so it asks before running a program in it. */
-const mark = (at) => new Promise((resolve) => { if (process.platform === 'darwin') execFile('/usr/bin/xattr', ['-w', 'com.apple.quarantine', `0081;${Math.floor(Date.now() / 1000).toString(16)};AIteam;`, at], () => resolve()); else resolve(); });
-
 /** Fetches a file. It appears under its name only once it is complete. */
 export async function download(team, id, to, { mark: foreign = true } = {}) {
   const res = await fetch(`${team.url}/api/file/${id}`, { headers: { Authorization: `Bearer ${team.token}` }, signal: AbortSignal.timeout(10 * 60_000) });
   if (!res.ok) throw new Error((await res.json()).error);
   fs.mkdirSync(path.dirname(to), { recursive: true });
   const part = `${to}.part-${process.pid}`;
-  try { await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(part)); if (foreign) await mark(part); fs.renameSync(part, to); } finally { fs.rmSync(part, { force: true }); }
+  try { await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(part)); if (foreign) await markForeign(part); replaceFile(part, to); } finally { fs.rmSync(part, { force: true }); }
 }
 
 /** Follows a team's state until stopped, reconnecting as needed. */

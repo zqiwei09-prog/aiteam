@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { agentTool, introduction } from './agents.js';
 import { driverFor, real } from './drivers.js';
+import { localName, slashes } from './platform.js';
 import { call, download, upload } from './team.js';
 import { handleRpc } from '../src/mcp.js';
 
@@ -24,10 +25,10 @@ const exists = (p) => fs.existsSync(p);
 export function forTeam(title, root) {
   let out = title;
   // Some programs leave out the first slash of a path.
-  const cut = (dir, to) => { for (const d of [dir, dir.slice(1)]) out = out.replaceAll(d, to); };
+  const cut = (dir, to) => { for (const d of [dir, dir.replaceAll('\\', '/'), ...(dir[0] === '/' ? [dir.slice(1)] : [])]) out = out.replaceAll(d, to); };
   for (const dir of [root && fs.realpathSync(root), root].filter(Boolean)) { cut(`${dir}${path.sep}`, ''); cut(dir, 'the task folder'); }
   cut(os.homedir(), '~');
-  return out.replace(/(^|[^\w~])\/?Users\/[^/\s]+/g, '$1~').replace(/\/?(?:private\/)?var\/folders\/\S+?\/T\//g, '');
+  return out.replace(/(?:\b[A-Za-z]:|\/[a-z](?=\/))[\\/]+Users[\\/]+[^\\/:*?"<>|\n]+/gi, '~').replace(/(^|[^\w~])\/?Users\/[^/\s]+/g, '$1~').replace(/\/?(?:private\/)?var\/folders\/\S+?\/T\//g, '');
 }
 const hashOf = async (at) => { const h = createHash('sha256'); for await (const part of fs.createReadStream(at)) h.update(part); return h.digest('hex'); };
 /** A name that is not taken yet: "Plan.pdf", "Plan 2.pdf", … */
@@ -193,7 +194,7 @@ export class Chats extends EventEmitter {
         if (e.name.startsWith('.') || HIDDEN.has(e.name)) continue;
         const at = path.join(dir, e.name);
         if (e.isDirectory()) await walk(at, depth + 1);
-        else if (e.isFile()) { const s = await fs.promises.stat(at).catch(() => null); if (s) found.push({ path: path.relative(root, at), size: s.size, at: s.mtimeMs, material: path.relative(root, at).startsWith(`Materials${path.sep}`) }); }
+        else if (e.isFile()) { const s = await fs.promises.stat(at).catch(() => null); if (s) found.push({ path: slashes(path.relative(root, at)), size: s.size, at: s.mtimeMs, material: slashes(path.relative(root, at)).startsWith('Materials/') }); }
       }
     };
     await walk(root, 0);
@@ -230,7 +231,7 @@ export class Chats extends EventEmitter {
         const at = path.join(root, name);
         try {
           if (fs.statSync(at).size > MAX_SHARED) continue;
-          const material = name.startsWith(`Materials${path.sep}`);
+          const material = name.startsWith('Materials/');
           const { id, hash } = await upload(team, at, { brief: task, name: material ? name.slice(10) : name, kind: material ? 'material' : 'result', run }, token);
           this.learn(key, name, hash);
           ids.push(id);
@@ -253,7 +254,7 @@ export class Chats extends EventEmitter {
     return this.inOrder(key, async () => {
       const root = this.folder(task, title, team.key);
       for (const o of outputs) {
-        const name = o.kind === 'material' ? path.join('Materials', o.name) : o.name;
+        const name = localName(o.kind === 'material' ? `Materials/${o.name}` : o.name);
         const at = path.resolve(root, name);
         if (!at.startsWith(root + path.sep)) continue; // the name comes from another computer
         const mine = this.known(key)[name];

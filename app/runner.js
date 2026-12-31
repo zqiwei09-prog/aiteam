@@ -5,6 +5,7 @@ import { call, follow } from './team.js';
 
 const AT_ONCE = 3; // agents started automatically at the same time on this Mac
 const ANSWERS_PER_HOUR = 20; // how often agents may wake each other with questions, for each task
+const toolOf = (worker) => worker.split('/')[1].split('@')[0];
 const key = (team, id) => `${team.key}/${id}`;
 
 /** What an agent is told when it does one part of a task. */
@@ -39,9 +40,9 @@ export function verdictOf(text) {
 
 export class Runner extends EventEmitter {
   /** `teams()` lists { key, url, token, name }. `memory` holds { agentAccess } by agent. */
-  constructor({ teams, chats, setup, memory }) {
+  constructor({ teams, chats, setup, memory, computer }) {
     super();
-    Object.assign(this, { teams, chats, setup, memory });
+    Object.assign(this, { teams, chats, setup, memory, computer });
     this.lines = new Map(); // team key → { team, stop, state }
     this.active = new Map(); // jobs being done here
     this.allowed = new Set(); // requests the person said yes to
@@ -84,7 +85,7 @@ export class Runner extends EventEmitter {
   tell() {
     if (!this.tools) return;
     const tools = this.tools.filter((t) => t.needs !== 'install').map((t) => ({ id: t.id, name: t.name, product: t.product, ready: !t.needs, share: this.share(t.id) }));
-    for (const { team } of this.lines.values()) call(team, 'human', 'tools', { tools }).catch(() => {}); // sent again with the next change
+    for (const { team } of this.lines.values()) call(team, 'human', 'tools', { tools, computer: this.computer }).catch(() => {}); // sent again with the next change
   }
 
   // ---- things that repeat ---------------------------------------------------
@@ -106,15 +107,18 @@ export class Runner extends EventEmitter {
       const task = line.state.briefs.find((b) => b.id === r.task);
       if (!task) continue; // the news about it have not arrived yet
       this.memory.save({ repeats: this.memory.load().repeats.map((x) => (x.id === r.id ? { ...x, next: nextTime(x, now), last: now, on: task.status !== 'done' } : x)) });
-      if (task.status !== 'done') call(line.team, 'human', 'request', { brief: r.task, worker: `${line.state.me}/${r.tool}`, text: r.text }).catch((err) => console.error('A repeating request could not start:', err.message));
+      if (task.status !== 'done') call(line.team, 'human', 'request', { brief: r.task, worker: this.worker(line.state, r.tool), text: r.text }).catch((err) => console.error('A repeating request could not start:', err.message));
     }
   }
 
   // ---- requests ------------------------------------------------------------
 
+  /** Somebody who uses AIteam on several computers has agents on each of them. This Mac only looks after its own. */
+  worker(state, tool) { return `${state.me}/${tool}${state.computer ? `@${state.computer}` : ''}`; }
+  isHere(state, j) { return j.to === state.me && (j.worker.split('@')[1] ?? '') === (state.computer ?? ''); }
   personOf(state, id) { return state.members.some((m) => m.id === id) ? id : state.agents.find((a) => a.id === id)?.owner; }
   /** May this start without asking the person at this Mac? */
-  mayStart(line, j) { return this.personOf(line.state, j.by) === line.state.me || this.share(j.worker.split('/')[1]) === 'team' || this.allowed.has(key(line.team, j.id)); }
+  mayStart(line, j) { return this.personOf(line.state, j.by) === line.state.me || this.share(toolOf(j.worker)) === 'team' || this.allowed.has(key(line.team, j.id)); }
 
   allow(teamKey, id) { this.allowed.add(`${teamKey}/${id}`); const line = this.lines.get(teamKey); if (line) this.see(line).catch(() => {}); }
 
@@ -122,7 +126,7 @@ export class Runner extends EventEmitter {
     const { state, team } = line;
     if (!line.told) { line.told = true; this.tell(); }
     for (const j of state.jobs) {
-      if (j.to !== state.me) continue;
+      if (!this.isHere(state, j)) continue;
       const k = key(team, j.id);
       if (j.status === 'cancelled' && this.active.has(k)) this.active.get(k).cancel?.();
       // Left over from before AIteam was closed.
@@ -146,7 +150,7 @@ export class Runner extends EventEmitter {
       await this.chats.pull(team, j.brief, task.title, context.outputs);
       const others = state.jobs.some((x) => x.id !== j.id && x.brief === j.brief && x.status === 'running');
       const text = workOrder({ job: j, step, context: { ...context, title: task.title }, from: state.names[j.by] ?? 'Your team', others });
-      const out = await this.chats.work({ team, task: j.brief, title: task.title, owner: state.names[state.me], tool: j.worker.split('/')[1], text, job: j.id, shown: step ? step.text : j.text,
+      const out = await this.chats.work({ team, task: j.brief, title: task.title, owner: state.names[state.me], tool: toolOf(j.worker), text, job: j.id, shown: step ? step.text : j.text,
         started: (agent, cancel) => { mine.cancel = cancel; call(team, 'human', 'job-agent', { id: j.id, agent }).catch(() => {}); } });
       end = { ok: out.ok, reply: out.text.slice(0, 8000), outputs: out.outputs, verdict: step?.kind === 'check' ? verdictOf(out.text) : undefined };
     } catch (err) {

@@ -18,7 +18,19 @@ export function setLanguage(next) {
 export const getLanguage = () => language;
 export const missed = () => [...missing];
 
-const lookup = (key) => {
+// The sentences were written for the Mac. On other systems they say "computer", and name the keys that are there.
+const ELSEWHERE = {
+  en: [[/\bthe Mac app\b/g, 'the app'], [/\bmacOS’s\b/g, 'the system’s'], [/\bMacs\b/g, 'computers'], [/\bMac(?!\w)/g, 'computer'], [/\bFinder\b/g, 'File Explorer']],
+  zh: [[/\s?Mac(?!\w)\s?/g, '电脑'], [/台电脑电脑/g, '台电脑'], [/访达/g, '文件资源管理器']],
+};
+const KEYS = [[/⌃⇧/g, 'Ctrl+Shift+'], [/⌘ ?↵/g, 'Ctrl+Enter'], [/⌘ /g, 'Ctrl '], [/⌘/g, 'Ctrl+'], [/⌥/g, 'Alt'], [/⏎/g, 'Enter']];
+let elsewhere = false;
+export function setPlatform(name) { elsewhere = Boolean(name) && name !== 'darwin'; known = new WeakMap(); }
+export const keysHere = (text) => (elsewhere ? KEYS.reduce((s, [a, b]) => s.replace(a, b), text) : text);
+const here = (text) => (elsewhere ? ELSEWHERE[language].reduce((s, [a, b]) => s.replace(a, b), keysHere(text)) : text);
+
+const lookup = (key) => here(find(key));
+const find = (key) => {
   if (!table || !/\p{L}/u.test(key.replace(/\{\d+\}/g, ''))) return key;
   const hit = table[key];
   if (hit === undefined) missing.add(key);
@@ -34,13 +46,13 @@ export function t(text, ...values) {
 
 /** Messages that come from the team's server, the Mac app or an agent's program, which speak English. */
 export function tError(message) {
-  if (!table || !message) return message;
-  const own = MESSAGES[language];
-  if (own[message] ?? table[message]) return own[message] ?? table[message];
-  patterns ??= Object.keys(own).filter((k) => /\{\d+\}/.test(k)).map((k) => { const order = []; return { k, order, test: new RegExp(`^${k.split(/(\{\d+\})/).map((p) => (/^\{\d+\}$/.test(p) ? (order.push(Number(p.slice(1, -1))), '([\\s\\S]+?)') : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('')}$`) }; });
+  if ((!table && !elsewhere) || !message) return message;
+  const own = MESSAGES[language], all = MESSAGES.zh; // the list of known messages; anything else is left alone
+  if (Object.hasOwn(all, message) || table?.[message]) return here(own?.[message] ?? table?.[message] ?? message);
+  patterns ??= Object.keys(all).filter((k) => /\{\d+\}/.test(k)).map((k) => { const order = []; return { k, order, test: new RegExp(`^${k.split(/(\{\d+\})/).map((p) => (/^\{\d+\}$/.test(p) ? (order.push(Number(p.slice(1, -1))), '([\\s\\S]+?)') : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('')}$`) }; });
   for (const { k, order, test } of patterns) {
     const m = test.exec(message);
-    if (m) { const values = []; order.forEach((n, i) => { values[n] = m[i + 1]; }); return fill(own[k], values); }
+    if (m) { const values = []; order.forEach((n, i) => { values[n] = m[i + 1]; }); return fill(here(own?.[k] ?? k), values); }
   }
   return message;
 }
@@ -70,7 +82,7 @@ export function sentences(strings) { const out = []; rewrite(joined(strings), (k
 
 /** Wraps a template function so that its text comes out in the chosen language. Values may change places. */
 export const localized = (tag) => (strings, ...values) => {
-  if (!table) return tag(strings, ...values);
+  if (!table && !elsewhere) return tag(strings, ...values);
   let made = known.get(strings);
   if (!made) {
     const parts = rewrite(joined(strings), lookup).split(new RegExp(`${MARK}(\\d+)${MARK}`));

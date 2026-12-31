@@ -1,5 +1,5 @@
 // The heart of the app: say what you need, and talk with agents and teammates about it.
-import { html, t, plural, useState, useEffect, useRef, native, app, act, go, toast, openDialog, closeDialog, isAgent, isMe, nameOf, fullName, You, agent, task, worker, startable, chatsOf, toolOf, outputsOf, ago,
+import { html, t, plural, useState, useEffect, useRef, native, app, act, go, toast, openDialog, closeDialog, isAgent, isMe, isHere, nameOf, fullName, You, agent, task, worker, startable, chatsOf, toolOf, outputsOf, ago,
   Icon, Avatar, Button, IconButton, Field, Menu, MenuItem } from './ui.js';
 import { AgentMenu, Composer, RecipientMenu, agentName, draft, isRemote, local, spellOut, usable } from './composer.js';
 import { tError } from './i18n.js';
@@ -252,7 +252,7 @@ export function Conversation({ b, Requests }) {
   const [chose, setWho] = useState(null);
   const who = chose ?? usable(isMe(b.lead) && !b.agents.some((id) => isMe(agent(id)?.owner)) ? lastWho() : { tools: [], group: null });
   // Team agents that were asked something here, or were just added.
-  const theirs = [...new Set([...(app.remotes[b.id] ?? []), ...app.state.jobs.filter((j) => j.brief === b.id && !j.item).map((j) => j.worker)])].filter((id) => worker(id)?.ready && worker(id).share === 'team' && !isMe(id.split('/')[0]));
+  const theirs = [...new Set([...(app.remotes[b.id] ?? []), ...app.state.jobs.filter((j) => j.brief === b.id && !j.item).map((j) => j.worker)])].filter((id) => worker(id)?.ready && (worker(id).share === 'team' || isMe(worker(id).member)) && !isHere(id));
   const all = entries(b, chats);
   const active = chats.filter((c) => ['starting', 'working'].includes(c.state));
   const tail = all.at(-1);

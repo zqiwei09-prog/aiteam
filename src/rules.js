@@ -16,3 +16,6 @@ export function list(value, name, max = 30) {
   if (value.length > max) throw new RuleError(`"${name}" can have at most ${max} entries.`);
   return value;
 }
+
+/** What a computer says about itself. */
+export const describeComputer = (c) => ({ name: String(c?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40) || 'Computer', platform: ['darwin', 'win32', 'linux'].includes(c?.platform) ? c.platform : '' });

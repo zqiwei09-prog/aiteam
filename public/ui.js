@@ -1,13 +1,15 @@
 // Small building blocks shared by every screen. Text always goes in as text, never as HTML.
 import { html as template, useState, useEffect, useMemo, useRef, useErrorBoundary } from './vendor.js';
 import { ICONS } from './icons.js';
-import { getLanguage, localized, t, tError } from './i18n.js';
+import { getLanguage, keysHere, localized, setPlatform, t, tError } from './i18n.js';
 
 /** Every template of the interface goes through the language layer. */
 const html = localized(template);
 
 export { html, t, useState, useEffect, useMemo, useRef };
-export const native = window.aiteam ?? null; // present only inside the Mac app
+export const native = window.aiteam ?? null; // present only inside the app
+export const onMac = native ? native.local.platform !== 'win32' : !/win/i.test(navigator.platform ?? '');
+if (!onMac) setPlatform('win32');
 
 /** Everything the screens read. `state` comes from the team's server; the rest belongs to this window. */
 export const app = { state: null, online: true, route: { view: 'team' }, dialog: null, toast: null, update: null, teams: [], agents: null, chats: [], jobs: {}, groups: [], remotes: {}, pickNext: null, defaults: { mode: 'folder', choices: {} }, options: {}, local: { skills: {}, plugins: {} }, repeats: [], languages: [], skew: 0, redraw() {} };
@@ -52,16 +54,22 @@ export const closeDialog = () => { app.dialog = null; app.redraw(); };
 /** An agent on a task ("a3"), or one of the pool that can be started ("m2/claude"). */
 export const isAgent = (id) => /^a\d+$|\//.test(id ?? '');
 export const worker = (id) => app.state.workers.find((w) => w.id === id);
-export const fullName = (id) => worker(id)?.name ?? app.state.names[id] ?? (String(id).includes('/') ? `${app.state.names[id.split('/')[0]] ?? t('Someone')}’s ${id.split('/')[1]}` : 'AIteam');
+export const fullName = (id) => worker(id)?.name ?? app.state.names[id] ?? (String(id).includes('/') ? `${app.state.names[id.split('/')[0]] ?? t('Someone')}’s ${id.split('/')[1].split('@')[0]}` : 'AIteam');
 /** Your own agents go by their short name; everyone else's say whose they are. */
 export const nameOf = (id) => (isAgent(id) && agent(id)?.owner === app.state.me ? fullName(id).replace(/^\S+’s /, '') : fullName(id));
 export const isMe = (id) => id === app.state.me;
+/** Somebody can use AIteam on several computers, and has agents on each. These are the ones on this one. */
+export const hereId = (tool) => `${app.state.me}/${tool}${app.state.computer ? `@${app.state.computer}` : ''}`;
+export const isHere = (id) => { const [who, place = ''] = String(id).split('@'); return isMe(who.split('/')[0]) && place === (app.state.computer ?? ''); };
+export const placeName = (id) => { const place = String(id).split('@')[1] ?? 'first'; return app.state.computers?.find((c) => c.id === place)?.name || t('another computer'); };
+/** The team lives on this computer, and not on another one of the same person. */
+export const hostedHere = () => isMe(app.state.owner) && (!native || app.teams.find((x) => x.active)?.hosted !== false);
 export const you = (id) => (isMe(id) ? t('you') : nameOf(id));
 export const You = (id) => (isMe(id) ? t('You') : nameOf(id));
 export const member = (id) => app.state.members.find((m) => m.id === id);
 export const agent = (id) => { const w = worker(id); return w ? { id, name: w.name, owner: w.member, now: { state: w.ready ? 'idle' : 'new' } } : app.state.agents.find((a) => a.id === id); };
 /** Agents this person may start: their own first, then those that work for the whole team. */
-export const startable = () => app.state.workers.filter((w) => w.ready && (isMe(w.member) || w.share === 'team')).sort((a, b) => isMe(b.member) - isMe(a.member));
+export const startable = () => app.state.workers.filter((w) => w.ready && (isMe(w.member) || w.share === 'team')).sort((a, b) => isHere(b.id) - isHere(a.id) || isMe(b.member) - isMe(a.member));
 export const task = (id) => app.state.briefs.find((b) => b.id === id);
 export const decision = (id) => app.state.decisions.find((d) => d.id === id);
 export const REQUESTS = { g: 'gates', q: 'questions', c: 'conflicts', r: 'deliveries' };
@@ -179,7 +187,7 @@ export function Button({ children, icon, kind = '', busyLabel, onClick, ...rest 
   return html`<button type="button" class="button ${kind}" aria-busy=${busy} onClick=${click} ...${rest}>${icon && html`<${Icon} name=${icon} />`}${children && html`<span>${busy && busyLabel ? busyLabel : children}</span>`}</button>`;
 }
 export const IconButton = ({ icon, label, onClick, ...rest }) => html`<button type="button" class="icon-button" aria-label=${label} title=${label} onClick=${onClick} ...${rest}><${Icon} name=${icon} /></button>`;
-export const Keys = ({ children }) => html`<kbd>${children}</kbd>`;
+export const Keys = ({ children }) => html`<kbd>${typeof children === 'string' ? keysHere(children) : children}</kbd>`;
 
 export function Field({ label, hint, children }) {
   return html`<label class="field"><span>${label}</span>${children}${hint && html`<small>${hint}</small>`}</label>`;

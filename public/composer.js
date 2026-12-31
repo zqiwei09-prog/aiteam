@@ -1,6 +1,6 @@
 // The box people write in, for new tasks and running ones. Everything an agent needs is chosen here: files and
 // folders, what it may do, which agent and model, a skill, and the voice instead of the keyboard.
-import { html, t, useState, useEffect, useRef, native, app, toast, openDialog, isMe, nameOf, startable, toolOf, outputsOf, Icon, Avatar, IconButton, Menu, MenuGroup, MenuItem, Popover } from './ui.js';
+import { html, t, useState, useEffect, useRef, native, app, toast, openDialog, isMe, isHere, hereId, placeName, onMac, nameOf, startable, toolOf, outputsOf, Icon, Avatar, IconButton, Menu, MenuGroup, MenuItem, Popover } from './ui.js';
 import { getLanguage } from './i18n.js';
 import { UsageLine } from './usage.js';
 
@@ -12,7 +12,7 @@ const keepDrafts = () => localStorage.setItem(DRAFTS, JSON.stringify(Object.from
 export const draft = (id, text) => { drafts.set(id, { text, files: [], places: [] }); };
 export const isRemote = (id) => String(id).includes('/');
 /** Your own agents are known by their tool, wherever they were picked. */
-export const local = (id) => (isRemote(id) && isMe(id.split('/')[0]) ? id.split('/')[1] : id);
+export const local = (id) => (isRemote(id) && isHere(id) ? id.split('/')[1].split('@')[0] : id);
 /** Before AIteam has looked which agents are here, only their short names are known. */
 export const agentName = (id) => toolOf(local(id))?.name ?? (isRemote(id) || /^[am]\d+$/.test(id) ? nameOf(id) : id[0].toUpperCase() + id.slice(1));
 
@@ -47,8 +47,9 @@ const Row = ({ id, name, hint, on, many, onClick }) => html`<button type="button
 export const modelName = (id = '') => { const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id); return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : id; };
 const chosenModel = (tool) => { const c = app.defaults.choices[tool]; return app.options[tool]?.models?.find((m) => m.id === c?.model)?.name; };
 
-/** Agents of others that work for everyone on the team. */
-const teamAgents = () => startable().filter((w) => !isMe(w.member));
+/** Agents on other computers: the person's own ones, and those that work for everyone on the team. */
+const teamAgents = () => startable().filter((w) => !isHere(w.id));
+const elsewhere = () => teamAgents().filter((w) => isMe(w.member));
 /** The agent to begin with: what the person chose if it is ready, otherwise their own first one, then a team agent. */
 export function usable(who) {
   if (who.group ? app.groups.some((g) => g.id === who.group) : !who.tools.length) return who;
@@ -66,8 +67,8 @@ export function AgentMenu({ value, onChange }) {
   const mine = app.agents ?? [];
   const [all, setAll] = useState(false);
   const here = mine.filter((a) => a.needs !== 'install'), missing = mine.filter((a) => a.needs === 'install');
-  const row = (a) => html`<${Row} key=${a.id} id=${`${app.state.me}/${a.id}`} name=${a.name} hint=${a.needs === 'install' ? t('Not on this Mac') : a.needs ? t('Set up') : ''} on=${!group && one === a.id} onClick=${() => onChange({ group: null, tools: [a.id] })} />`;
-  const theirs = teamAgents();
+  const row = (a) => html`<${Row} key=${a.id} id=${hereId(a.id)} name=${a.name} hint=${a.needs === 'install' ? t('Not on this Mac') : a.needs ? t('Set up') : ''} on=${!group && one === a.id} onClick=${() => onChange({ group: null, tools: [a.id] })} />`;
+  const theirs = teamAgents().filter((w) => !isMe(w.member)), away = elsewhere();
   const name = group?.name ?? (one ? agentName(one) : t('Nobody'));
   const model = one && !group && chosenModel(local(one));
   return html`<${Popover} up align="right" label=${t`${name}: who does it`} trigger=${html`<span class="agent-now">${name}${model && html`<small>${model}</small>`}</span><${Icon} name="chevron-down" size=${13} />`}>${(close) => html`
@@ -75,6 +76,7 @@ export function AgentMenu({ value, onChange }) {
       <div role="menu" aria-label="Your agents">${here.map(row)}${(all || (!here.length && !theirs.length) ? missing : missing.filter((a) => a.id === one)).map(row)}
         ${missing.length > 0 && (here.length > 0 || theirs.length > 0) && !all && html`<button type="button" role="menuitem" class="menu-item quiet" onClick=${() => setAll(true)}><${Icon} name="plus" /><span>Add another agent to this Mac…</span></button>`}</div>
       ${native && one && !group && !isRemote(local(one)) && html`<${UsageLine} key=${one} tool=${local(one)} />`}
+      ${away.length > 0 && html`<hr /><div role="menu" aria-label="On my other computers"><${MenuGroup} title=${t('On my other computers')}>${away.map((w) => html`<${Row} key=${w.id} id=${w.id} name=${w.name.replace(/^\S+’s | \([^)]*\)$/g, '')} hint=${placeName(w.id)} on=${!group && one === w.id} onClick=${() => onChange({ group: null, tools: [w.id] })} />`)}<//></div>`}
       ${theirs.length > 0 && html`<hr /><div role="menu" aria-label="Team agents"><${MenuGroup} title=${t('Team agents')}>${theirs.map((w) => html`<${Row} key=${w.id} id=${w.id} name=${w.name} on=${!group && one === w.id} onClick=${() => { onChange({ group: null, tools: [w.id] }); }} />`)}<//></div>`}
       ${native && html`<hr /><div role="menu" aria-label="Several together"><${MenuGroup} title=${t('Several together')}>${app.groups.map((g) => html`<${Row} key=${g.id} id=${`${app.state.me}/g`} name=${g.name} hint=${g.members.map((m) => agentName(m.tool)).join(', ')} on=${value.group === g.id} onClick=${() => { onChange({ group: g.id, tools: [] }); close(); }} />`)}
         <button type="button" role="menuitem" class="menu-item quiet" onClick=${() => { close(); openDialog('group'); }}><${Icon} name="plus" /><span>New group…</span></button><//></div>`}
@@ -87,7 +89,7 @@ export function RecipientMenu({ b, chats, theirs, chosen, onChange, onAdd }) {
   const all = [...chats.map((c) => [c.id, c.agent, agentName(c.tool), c]), ...theirs.map((id) => [id, id, nameOf(id)])];
   const names = all.filter(([id]) => chosen.includes(id)).map(([, , name]) => name);
   const only = chosen.length === 1 && chats.find((c) => c.id === chosen[0]);
-  const others = [...(app.agents ?? []).filter((a) => a.needs !== 'install').map((a) => [a.id, `${app.state.me}/${a.id}`, a.name, a.needs ? t('Set up') : '']), ...teamAgents().filter((w) => !theirs.includes(w.id)).map((w) => [w.id, w.id, w.name, t('Team agent')])];
+  const others = [...(app.agents ?? []).filter((a) => a.needs !== 'install').map((a) => [a.id, hereId(a.id), a.name, a.needs ? t('Set up') : '']), ...teamAgents().filter((w) => !theirs.includes(w.id)).map((w) => [w.id, w.id, isMe(w.member) ? nameOf(w.id) : w.name, isMe(w.member) ? '' : t('Team agent')])];
   const label = names.length ? names.join(', ') : t('Only my team');
   return html`<${Popover} up align="right" label=${t`${label}: who gets this`} trigger=${html`<span class="agent-now">${label}${only?.answers && html`<small>${modelName(only.answers)}</small>`}</span><${Icon} name="chevron-down" size=${13} />`}>${(close) => html`
     <div role="menu" aria-label="Who gets this message"><${MenuGroup} title=${t('Who gets this message')}>${all.map(([id, who, name]) => html`<${Row} many key=${id} id=${who} name=${name} on=${chosen.includes(id)} onClick=${() => onChange(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id])} />`)}<//></div>
@@ -186,7 +188,7 @@ export function Composer({ id, big, placeholder, onSend, people = [], label, mod
     }
     if (e.key === 'Escape' && voice.state) { e.preventDefault(); voice.stop(); }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
-    if (wantsNative && e.ctrlKey && e.shiftKey && e.code === 'KeyV') { e.preventDefault(); if (voice.state) voice.stop(); else voice.start(); }
+    if (wantsNative && onMac && e.ctrlKey && e.shiftKey && e.code === 'KeyV') { e.preventDefault(); if (voice.state) voice.stop(); else voice.start(); }
     return undefined;
   };
   const drop = (e) => { e.preventDefault(); setOver(false); if (wantsNative && e.dataTransfer.files.length) add(native.receive([...e.dataTransfer.files])); };
@@ -211,7 +213,7 @@ export function Composer({ id, big, placeholder, onSend, people = [], label, mod
           ${task && html`<${MenuItem} icon="repeat" onClick=${() => openDialog('repeat', { task, text: now.current })}>Repeat this regularly…<//>`}<//>`}
         ${mode && wantsNative && html`<${ModeMenu} value=${mode} onChange=${onMode} />`}${lead}
         <span class="push">${right}</span>
-        ${wantsNative && html`<${IconButton} icon="mic" label="Speak (⌃⇧V)" onClick=${() => voice.start()} />`}
+        ${wantsNative && onMac && html`<${IconButton} icon="mic" label="Speak (⌃⇧V)" onClick=${() => voice.start()} />`}
         <button type="button" class="send" aria-label="Send" title="Send" disabled=${(!text.trim() && !files.length) || busy} onClick=${send}><${Icon} name="arrow-up" size=${18} /></button></div>`}</div>`;
 }
 

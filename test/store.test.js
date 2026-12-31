@@ -270,3 +270,51 @@ test('an agent that comes back does not take the place of a newer one', () => {
   assert.ok(s.authenticate(newer.token), 'its key still works');
   assert.equal(s.agents.get('a2').owner, bo);
 });
+
+test('one person can use several computers, and each looks after its own agents', () => {
+  let now = 1e12;
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-k-')), 'events.jsonl');
+  const s = new Store({ file, now: () => now });
+  const lin = s.addMember('Lin'), bo = s.addMember('Bo');
+  const tool = (share = 'me') => ({ id: 'claude', name: 'Claude', product: 'Claude Code', ready: true, share });
+  s.setTools(bo.id, { tools: [tool()], computer: { name: 'Bo’s Mac', platform: 'darwin' } });
+  const { secret } = s.linkComputer(bo.id);
+  const second = s.join({ secret, mine: true, computer: { name: 'ThinkPad', platform: 'win32' } });
+  assert.deepEqual([second.id, s.authenticate(second.token)], [bo.id, { kind: 'member', id: bo.id, computer: 'k1' }]);
+  assert.equal(s.authenticate(bo.token).computer, '');
+  assert.throws(() => s.join({ secret, mine: true }), /expired or was already used/);
+  const { secret: late } = s.linkComputer(bo.id);
+  now += 11 * 60_000;
+  assert.throws(() => s.join({ secret: late, mine: true }), /expired/);
+  const invite = s.currentInvite(lin.id).secret;
+  assert.throws(() => s.join({ secret: invite, mine: true }), /for somebody new/);
+  assert.throws(() => s.join({ secret: invite, name: 'Bo' }), /If that is you/);
+
+  s.setTools(bo.id, { tools: [tool('team')], computer: { name: 'ThinkPad', platform: 'win32' } }, 'k1');
+  assert.deepEqual(s.workers().map((w) => [w.id, w.name, w.share]), [['m2/claude', 'Bo’s Claude', 'me'], ['m2/claude@k1', 'Bo’s Claude (ThinkPad)', 'team']], 'one does not overwrite the other');
+  assert.ok(!JSON.stringify(s.snapshot()).includes('Bo’s Mac'), 'the team need not know what a computer is called');
+  const b = s.createBrief(lin.id, { title: 't', goal: 'g' }).id;
+  const j = s.request(lin.id, { brief: b, worker: 'm2/claude@k1', text: 'x' }).id;
+  assert.throws(() => s.takeJob(bo.id, { id: j }, ''), /another computer/);
+  s.takeJob(bo.id, { id: j }, 'k1');
+  assert.throws(() => s.endJob(bo.id, { id: j, ok: false }, ''), /another computer/);
+
+  const here = s.addAgent(bo.id, { name: 'Bo’s Claude', client: 'Claude Code', reuse: true }, 'first'), there = s.addAgent(bo.id, { name: 'Bo’s Claude 2', client: 'Claude Code', reuse: true }, 'k1');
+  assert.deepEqual([s.pooled(here.id), s.pooled(there.id)], ['m2/claude', 'm2/claude@k1']);
+  const again = new Store({ file, now: () => now });
+  assert.deepEqual(again.computersOf(bo.id).map((c) => [c.id, c.name, c.platform]), [['first', 'Bo’s Mac', 'darwin'], ['k1', 'ThinkPad', 'win32']]);
+  assert.ok(!JSON.stringify(again.computersOf(bo.id)).includes('Hash'));
+
+  // A lost first computer is locked out, with its agents; the person goes on with the other one.
+  again.removeComputer(bo.id, { id: 'first' });
+  assert.deepEqual([again.authenticate(bo.token), again.authenticate(here.token), again.authenticate(second.token)?.id, again.authenticate(there.token)?.id], [null, null, bo.id, there.id]);
+  assert.throws(() => again.removeComputer(bo.id, { id: 'k1' }), /only computer/);
+  assert.deepEqual(again.signOut(bo.id, 'k1'), { left: true });
+  assert.equal(again.authenticate(second.token), null);
+
+  // Whoever hosts the team can add computers, but the one with the team on it stays.
+  const mine = again.join({ secret: again.linkComputer(lin.id).secret, mine: true });
+  assert.throws(() => again.removeComputer(lin.id, { id: 'first' }), /hosts the team/);
+  assert.deepEqual(again.signOut(lin.id, mine.computer), { left: false });
+  assert.ok(again.authenticate(lin.token));
+});

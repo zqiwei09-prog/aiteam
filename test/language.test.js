@@ -11,7 +11,7 @@ const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), '
 const holes = (s) => (s.match(/\{\d+\}/g) ?? []).sort().join();
 
 /** Names, keys on the keyboard, examples of addresses, and words written for agents, which stay in English. */
-const SAME = new Set(['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Arrow', 'Enter', 'Tab', 'J', 'K', 'v{0}', '⌘N', '⌘K', 'primary risky', 'not ready', 'button, a, input, .menu', 'a, input, button', 'GitHub: ', 'API_KEY', 'Bearer {{GITHUB_TOKEN}}',
+const SAME = new Set(['Mac', 'Windows', 'Linux', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Arrow', 'Enter', 'Tab', 'J', 'K', 'v{0}', '⌘N', '⌘K', 'primary risky', 'not ready', 'button, a, input, .menu', 'a, input, button', 'GitHub: ', 'API_KEY', 'Bearer {{GITHUB_TOKEN}}',
   'github.com/anthropics/skills', 'https://example.com/mcp', 'npx @playwright/mcp@latest', 'aiteam://join/…', 'Exa', 'Context7', 'DeepWiki', 'Hugging Face', 'GitHub', 'Anthropic', 'Claude Code', 'OpenAI (GPT)', 'Codex', 'Google', 'Gemini CLI', 'Antigravity', 'Grok Build', 'Grok Bot', 'Moonshot AI', 'Kimi CLI', 'DeepSeek', 'DeepSeek Harness', 'Alibaba', 'Qwen Code', 'Z.ai (GLM)', 'MiniMax', 'MiniMax Code', 'ByteDance',
   'I added files to the Materials folder. Please take them into account.']);
 

@@ -35,15 +35,17 @@ const HUMAN = {
   team: (s, me, b) => s.nameTeam(me, b),
   'invite-reset': (s, me) => s.resetInvite(me),
   'member-remove': (s, me, b) => s.removeMember(me, b),
-  connect: (s, me, b) => s.addAgent(me, b),
+  connect: (s, me, b, at) => s.addAgent(me, b, b.reuse ? at || 'first' : null), // only the app itself says "reuse"
+  'computer-remove': (s, me, b) => s.removeComputer(me, b),
+  'sign-out': (s, me, b, at) => s.signOut(me, at),
   revoke: (s, me, b) => s.revokeAgent(me, b),
-  tools: (s, me, b) => s.setTools(me, b),
+  tools: (s, me, b, at) => s.setTools(me, b, at),
   request: (s, me, b) => s.request(me, { brief: b.brief, worker: b.worker, text: b.text }),
-  'job-take': (s, me, b) => s.takeJob(me, b),
-  'job-agent': (s, me, b) => s.jobAgent(me, b),
+  'job-take': (s, me, b, at) => s.takeJob(me, b, at),
+  'job-agent': (s, me, b, at) => s.jobAgent(me, b, at),
   'job-decline': (s, me, b) => s.declineJob(me, b),
   'job-cancel': (s, me, b) => s.cancelJob(me, b),
-  'job-end': (s, me, b) => s.endJob(me, b),
+  'job-end': (s, me, b, at) => s.endJob(me, b, at),
   plan: (s, me, b) => s.plan(me, b),
   flow: (s, me, b) => s.runFlow(me, b),
   'step-done': (s, me, b) => s.finishStep(me, b),
@@ -195,7 +197,7 @@ function secure(res) {
 /** `inviteLink` turns an invitation secret into a link, and makes this team reachable if it is not yet. */
 export function createServer(store, { info = {}, inviteLink } = {}) {
   let joinTries = 0;
-  const view = (me) => ({ ...store.snapshot(), me, info: { ...info, api: API_VERSION } });
+  const view = ({ id, computer }) => ({ ...store.snapshot(), me: id, computer, computers: store.computersOf(id), info: { ...info, api: API_VERSION } });
   const server = http.createServer(async (req, res) => {
     secure(res);
     const json = (status, body) => {
@@ -212,8 +214,8 @@ export function createServer(store, { info = {}, inviteLink } = {}) {
       if (pathname === '/api/join' && req.method === 'POST') {
         if (joinTries >= JOIN_TRIES_PER_MINUTE) throw new RuleError('Too many attempts. Try again in a minute.', 429);
         joinTries += 1;
-        const { id, token } = store.join(await readJson(req));
-        return json(200, { id, token, team: store.snapshot().team });
+        const { id, token, computer } = store.join(await readJson(req));
+        return json(200, { id, token, computer, name: store.nameOf(id), team: store.snapshot().team });
       }
       if (!who) throw new RuleError('Missing or unknown token.', 401);
       const [, , side, action] = pathname.split('/');
@@ -221,7 +223,7 @@ export function createServer(store, { info = {}, inviteLink } = {}) {
       if (side === 'file' && req.method === 'GET') return await sendFile(store, action, res);
 
       if (req.method === 'GET' && ['state', 'events'].includes(side) && who.kind !== 'member') throw new RuleError('Only a human can do this.', 403);
-      if (req.method === 'GET' && side === 'state') return json(200, view(who.id));
+      if (req.method === 'GET' && side === 'state') return json(200, view(who));
       if (req.method === 'GET' && side === 'events') {
         // The view travels with each change, which saves far-away teammates a round trip. Windows that ask for
         // "changes" get only the parts that differ from what they have. Older ones get all of it.
@@ -237,7 +239,7 @@ export function createServer(store, { info = {}, inviteLink } = {}) {
         const send = () => {
           queued = null;
           if (!store.authenticate(token)) return out.end();
-          const now = Object.entries(view(who.id)).map(([k, v]) => [k, JSON.stringify(v)]).filter(([k, v]) => v !== undefined && (!parts || has.get(k) !== v));
+          const now = Object.entries(view(who)).map(([k, v]) => [k, JSON.stringify(v)]).filter(([k, v]) => v !== undefined && (!parts || has.get(k) !== v));
           for (const [k, v] of now) if (parts) has.set(k, v);
           push(`data: {${now.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join()}}\n\n`);
           return undefined;
@@ -266,8 +268,12 @@ export function createServer(store, { info = {}, inviteLink } = {}) {
         const { secret, expires } = store.currentInvite(who.id);
         return json(200, { link: inviteLink ? await inviteLink(secret) : `${info.url}/#join=${secret}`, expires });
       }
+      if (action === 'computer-link') {
+        const { secret, expires } = store.linkComputer(who.id);
+        return json(200, { link: inviteLink ? await inviteLink(secret) : `${info.url}/#join=${secret}`, expires });
+      }
       if (!Object.hasOwn(HUMAN, action)) throw new RuleError('Not found.', 404);
-      return json(200, HUMAN[action](store, who.id, body) ?? { ok: true });
+      return json(200, HUMAN[action](store, who.id, body, who.computer) ?? { ok: true });
     } catch (err) {
       if (res.destroyed) return undefined; // the caller hung up
       if (!(err instanceof RuleError)) console.error(err);

@@ -3,7 +3,9 @@
 import os from 'node:os';
 import path from 'node:path';
 
+const WINDOWS = process.platform === 'win32';
 const home = (...p) => path.join(os.homedir(), ...p);
+const appData = (...p) => path.join(process.env.LOCALAPPDATA ?? home('AppData', 'Local'), ...p);
 
 /**
  * bin      the command, and `also` where installers and other apps put it
@@ -13,7 +15,7 @@ const home = (...p) => path.join(os.homedir(), ...p);
  * key      an API key instead of a sign-in: the variable the program reads, and the page where people get one
  * signedIn a command that tells whether the person is signed in, and how to read its answer
  */
-export const AGENTS = [
+const ALL = [
   { id: 'claude', name: 'Claude', product: 'Claude Code', maker: 'Anthropic', bin: 'claude', also: [home('.local/bin/claude'), home('.claude/local/claude'), '/opt/homebrew/bin/claude'],
     install: 'curl -fsSL https://claude.ai/install.sh | bash', talk: 'claude', key: { env: 'ANTHROPIC_API_KEY', page: 'https://platform.claude.com/settings/keys' }, login: ['auth', 'login'], signedIn: { args: ['auth', 'status'], read: (out) => JSON.parse(out.slice(out.indexOf('{'))).loggedIn === true } },
   { id: 'codex', name: 'Codex', product: 'Codex', maker: 'OpenAI', bin: 'codex', also: [home('.local/bin/codex'), '/opt/homebrew/bin/codex', '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'],
@@ -30,6 +32,19 @@ export const AGENTS = [
   { id: 'minimax', name: 'MiniMax', product: 'MiniMax Code', maker: 'MiniMax', bin: 'mcode', also: [home('.minimax-code/bin/mcode'), home('.local/bin/mcode')], install: 'curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash', talk: ['acp'], login: ['login'] },
   { id: 'opencode', name: 'OpenCode', product: 'OpenCode', maker: 'GLM, Doubao and others', bin: 'opencode', also: [home('.opencode/bin/opencode'), '/opt/homebrew/bin/opencode'], install: 'curl -fsSL https://opencode.ai/install | bash', talk: ['acp'], login: ['auth', 'login'], hands: true },
 ];
+
+/** On Windows: the maker's own installer for PowerShell, and where it puts the program. Checked in December 2026. */
+const ON_WINDOWS = {
+  claude: { install: 'irm https://claude.ai/install.ps1 | iex', also: [home('.local/bin/claude.exe')] },
+  codex: { install: 'irm https://chatgpt.com/codex/install.ps1 | iex', also: [appData('Programs/OpenAI/Codex/bin/codex.exe')] },
+  antigravity: { install: 'irm https://antigravity.google/cli/install.ps1 | iex', also: [appData('agy/bin/agy.exe')] },
+  kimi: { install: 'irm https://code.kimi.com/kimi-code/install.ps1 | iex', also: [home('.kimi-code/bin/kimi.exe'), home('.kimi-code/bin/kimi.cmd')] },
+  qwen: { install: 'irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex' },
+  grok: { install: 'irm https://x.ai/cli/install.ps1 | iex', also: [home('.grok/bin/grok.exe')] },
+  minimax: { install: 'irm https://filecdn.minimax.chat/public/install.ps1 | iex', also: [home('.minimax-code/bin/mcode.cmd')] },
+  opencode: { install: 'npm install -g opencode-ai' },
+};
+export const AGENTS = WINDOWS ? ALL.map((a) => ({ ...a, also: [], ...ON_WINDOWS[a.id] })) : ALL;
 
 export const agentTool = (id) => {
   const tool = AGENTS.find((a) => a.id === id);

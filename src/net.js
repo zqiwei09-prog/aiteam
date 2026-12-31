@@ -69,6 +69,13 @@ export function parseInvite(input) {
   return { url: url.origin, secret };
 }
 
+/** Every link in a message. The one for another computer has a link for each team. */
+export function parseInvites(input) {
+  const found = String(input ?? '').match(/aiteam:\/\/join\/[A-Za-z0-9_.-]+|https?:\/\/[^\s]+/g) ?? [];
+  const all = (found.length ? found : [input]).map(parseInvite).filter(Boolean);
+  return all.filter((x, n) => all.findIndex((y) => y.secret === x.secret) === n);
+}
+
 // ---- encrypted connections -------------------------------------------------
 
 async function library() {
@@ -331,13 +338,16 @@ export function createGateway(team, dialer = team.node ? new Dialer(team.node, {
   return Object.assign(server, { dialer });
 }
 
-/** Accepts an invitation. Returns the new member's token, the team's name and the open connection, for createGateway to keep using. */
-export async function joinTeam(invite, name, options = {}) {
+/**
+ * Accepts an invitation, or signs a person in on one more computer when `mine` is set. `computer` is { name, platform }.
+ * Returns the member's token, the team's name and the open connection, for createGateway to keep using.
+ */
+export async function joinTeam(invite, name, { computer, mine, ...options } = {}) {
   const team = invite.node ? { node: invite.node, ...(invite.hint && { hint: invite.hint }) } : { url: invite.url };
   const dialer = team.node ? new Dialer(team.node, { ...options, hint: invite.hint }) : null;
   try {
     await dialer?.connect();
-    const body = JSON.stringify({ secret: invite.secret, name });
+    const body = JSON.stringify({ secret: invite.secret, name, computer, mine });
     const req = await forward(team, dialer, { method: 'POST', path: '/api/join', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } });
     const reply = await within(new Promise((resolve, reject) => {
       req.on('error', () => reject(new Error(NO_ANSWER)));

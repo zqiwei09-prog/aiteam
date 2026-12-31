@@ -16,6 +16,7 @@
     "demo": "node bin/aiteam.js demo",
     "test": "node --test --test-timeout=30000 test/*.test.js",
     "eval": "node eval/run.mjs",
+    "dist:win": "node .github/windows.mjs && electron-builder --win --publish never -c.npmRebuild=false",
     "dist": "node .github/both-chips.mjs && node native/build.mjs && electron-builder --mac --publish never"
   },
   "keywords": [

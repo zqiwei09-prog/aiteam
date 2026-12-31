@@ -1,6 +1,6 @@
 // Starts the window: signing in, live updates, navigation and the frame around every screen.
 import { render } from './vendor.js';
-import { html, t, useState, useEffect, useRef, native, app, api, getToken, setToken, go, toast, openDialog, closeDialog, isMe, nameOf, member, task, mine, tasksOpen, chatsOf, TASK_STATUS, PRESENCE,
+import { html, t, useState, useEffect, useRef, native, app, api, getToken, setToken, go, toast, openDialog, closeDialog, isMe, hostedHere, onMac, nameOf, member, task, mine, tasksOpen, chatsOf, TASK_STATUS, PRESENCE,
   Icon, Avatar, Button, IconButton, Keys, Field, Menu, MenuItem, Guard } from './ui.js';
 import { tError } from './i18n.js';
 import { LanguageSwitch, startLanguage } from './language.js';
@@ -8,11 +8,11 @@ import { TeamView, InboxView, TaskView, decide, requestTitle } from './views.js'
 import { SettingsView } from './settings.js';
 import { BoardView } from './board.js';
 import { LibraryView, refreshLocal } from './library.js';
-import { Dialog, JoinForm } from './dialogs.js';
+import { AddComputerForm, Dialog, JoinForm } from './dialogs.js';
 import { NewView } from './chat.js';
 
 const root = document.getElementById('app');
-if (native) document.documentElement.classList.add('native');
+if (native && onMac) document.documentElement.classList.add('mac'); // its window has no title bar of its own
 
 // ---- frame -----------------------------------------------------------------
 
@@ -79,9 +79,10 @@ function Welcome({ message }) {
       : html`<h2>Open your link</h2><p>${message ?? t('Open the invitation a teammate sent you, or the personal link AIteam printed when it started.')}</p>`}</div></main>`;
   }
   return html`<main class="welcome">${logo}
-    ${side === 'join' ? html`<div class="choice"><h2>Join a team</h2>${message && html`<p class="notice">${message}</p>`}<${JoinForm} link=${app.pendingInvite ?? ''} onCancel=${() => setSide(null)} /></div>`
+    ${side === 'mine' ? html`<div class="choice"><h2>Use AIteam on this computer too</h2><${AddComputerForm} onCancel=${() => setSide(null)} /></div>`
+      : side === 'join' ? html`<div class="choice"><h2>Join a team</h2>${message && html`<p class="notice">${message}</p>`}<${JoinForm} link=${app.pendingInvite ?? ''} onCancel=${() => setSide(null)} /></div>`
       : side === 'create' ? html`<div class="choice"><h2>Start a team</h2><p>It lives on this Mac. Your teammates connect to it.</p><form onSubmit=${submit((v) => native.createTeam(v))}><${Field} label="Team name"><input name="team" required maxlength="40" autocomplete="organization" autofocus placeholder="Acme" /><//><${Field} label="Your name"><input name="name" required maxlength="40" autocomplete="name" defaultValue=${native.local.name} /><//>${alert}<footer><button class="button primary" type="submit"><span>Start team</span></button><${Button} onClick=${() => setSide(null)}>Back<//></footer></form></div>`
-        : html`<div class="choice two"><button type="button" onClick=${() => setSide('create')}><${Icon} name="plus" size=${22} /><b>Start a team</b><span>You are the first one here.</span></button><button type="button" onClick=${() => setSide('join')}><${Icon} name="link" size=${22} /><b>Join a team</b><span>A teammate sent you an invitation.</span></button></div><p><button type="button" class="text-button" onClick=${() => native.openDemo()}>Watch the demo first</button></p>`}</main>`;
+        : html`<div class="choice two"><button type="button" onClick=${() => setSide('create')}><${Icon} name="plus" size=${22} /><b>Start a team</b><span>You are the first one here.</span></button><button type="button" onClick=${() => setSide('join')}><${Icon} name="link" size=${22} /><b>Join a team</b><span>A teammate sent you an invitation.</span></button></div><p><button type="button" class="button" onClick=${() => setSide('mine')}><${Icon} name="monitor" size=${16} /><span>I already use AIteam on another computer</span></button></p><p><button type="button" class="text-button" onClick=${() => native.openDemo()}>Watch the demo first</button></p>`}</main>`;
 }
 
 const VIEWS = { new: NewView, board: BoardView, team: TeamView, inbox: InboxView, task: TaskView, library: LibraryView, settings: SettingsView };
@@ -95,9 +96,9 @@ function Frame() {
   if (!app.state) return html`<div class="frame loading" role="status" aria-label="Loading"><nav class="sidebar" /><main><div class="skeleton line" /><div class="skeleton tall" />${app.slow && html`<p class="soft">Connecting to your team. This can take up to a minute.</p>`}</main></div>`;
   const View = VIEWS[app.route.view] ?? TeamView;
   return html`<div class="frame"><${Guard}><${Sidebar} /><//>
-    <main>${!app.online && html`<p class="strip" role="alert"><${Icon} name="wifi-off" /> ${isMe(app.state.owner) ? t('Reconnecting…') : t`Cannot reach ${nameOf(app.state.owner)}’s computer, which hosts this team. Trying again. Your agents should hold anything that needs approval.`}</p>`}
-      ${app.online && isMe(app.state.owner) && app.state.info.reachable === false && app.state.members.length > 1 && html`<p class="strip" role="status"><${Icon} name="wifi-off" /> Teammates elsewhere cannot reach this computer right now. AIteam keeps trying.</p>`}
-      ${app.state.info.moved && isMe(app.state.owner) && app.state.agents.some((x) => isMe(x.owner) && x.connected && !app.chats.some((c) => c.agent === x.id)) && html`<p class="strip" role="status"><${Icon} name="plug" /> Another program uses port ${app.state.info.moved}. Agents you connected by hand reach AIteam again after you quit that program and reopen AIteam.</p>`}
+    <main>${!app.online && html`<p class="strip" role="alert"><${Icon} name="wifi-off" /> ${hostedHere() ? t('Reconnecting…') : isMe(app.state.owner) ? t('Cannot reach your other computer, which hosts this team. Turn it on and open AIteam there.') : t`Cannot reach ${nameOf(app.state.owner)}’s computer, which hosts this team. Trying again. Your agents should hold anything that needs approval.`}</p>`}
+      ${app.online && hostedHere() && app.state.info.reachable === false && app.state.members.length > 1 && html`<p class="strip" role="status"><${Icon} name="wifi-off" /> Teammates elsewhere cannot reach this computer right now. AIteam keeps trying.</p>`}
+      ${app.state.info.moved && hostedHere() && app.state.agents.some((x) => isMe(x.owner) && x.connected && !app.chats.some((c) => c.agent === x.id)) && html`<p class="strip" role="status"><${Icon} name="plug" /> Another program uses port ${app.state.info.moved}. Agents you connected by hand reach AIteam again after you quit that program and reopen AIteam.</p>`}
       ${app.state.info.demo && html`<p class="demo-note"><${Icon} name="play" /> Demo. People and agents here are scripted, but your answers are real and they react to them.</p>`}
       <${Guard} key=${app.route.view + (app.route.view === 'task' ? app.route.id : '')}><${View} ...${app.route} /><//></main></div>
     <${Guard} key=${app.dialog?.name}><${Dialog} /><//><div class="toast ${app.toast ? 'on' : ''}"><span role="status">${(app.toast ?? last.current)?.text}</span>${app.toast?.action && html`<button type="button" onClick=${() => { const { run } = app.toast.action; app.toast = null; app.redraw(); run(); }}>${app.toast.action.label}</button>`}</div>`;

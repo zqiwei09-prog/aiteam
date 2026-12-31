@@ -26,6 +26,11 @@ jobs:
           node-version: 22
       - if: steps.version.outputs.new == 'true'
         run: npm ci && npm test
+      - if: steps.version.outputs.new == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: from-windows
       # Only this step can read the Apple secrets.
       - if: steps.version.outputs.new == 'true'
         env:
