@@ -66,9 +66,12 @@ export class Runner extends EventEmitter {
   }
   stop() { clearInterval(this.clock); for (const l of this.lines.values()) l.stop(); this.lines.clear(); }
 
-  share(tool) { return this.memory.load().agentAccess?.[tool] ?? 'ask'; }
-  setShare(tool, mode) {
-    if (!['me', 'ask', 'team'].includes(mode)) throw new Error('Unknown choice.');
+  /** Who may use an agent here: 'me', or 'team' if its owner said so and it runs on an API key. A personal plan is never shared. */
+  share(tool) { return this.memory.load().agentAccess?.[tool] === 'team' && this.byKey(tool) ? 'team' : 'me'; }
+  byKey(tool) { return Boolean(this.tools?.find((t) => t.id === tool)?.byKey); }
+  async setShare(tool, mode) {
+    if (!['me', 'team'].includes(mode)) throw new Error('Unknown choice.');
+    if (mode === 'team') { await this.look(); if (!this.byKey(tool)) throw new Error('Only an agent that runs on an API key can work for the whole team.'); }
     this.memory.save({ agentAccess: { ...this.memory.load().agentAccess, [tool]: mode } });
     this.tell();
   }

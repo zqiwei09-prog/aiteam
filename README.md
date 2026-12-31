@@ -28,7 +28,7 @@ Later versions install themselves: AIteam downloads updates from this page and a
 
 ## What you can do
 
-- **Use the team's agents.** Everyone sees which agents are ready, on whose computer, and what they are working on. You can give work to a teammate's agent. Its owner decides each time, or opens it to the team.
+- **Use the team's agents.** Everyone sees which agents are ready, on whose computer, and what they are working on. Your own agents work only for you, so nobody else uses up your plan. An agent that runs on an API key can be a team agent, which everyone may give work to. A step for a teammate goes to that person, who can let their own agent do it.
 - **Give out tasks.** Every task has one lead, a goal and, if you like, a due date. It moves from *To accept* to *In progress*, *Stage done*, *Delivered* and *Done*.
 - **See how it was done.** The Process page of a task shows which model was used, every step it took, how long it needed, the stage results and every version of the files.
 - **Hand over in one go.** The next person gets the goal, the steps so far, the results, the files and where you are stuck. Their agent starts with all of it, so nobody has to explain anything.
@@ -78,7 +78,7 @@ AIteam talks to the vendor's own program on your Mac, unchanged, through the int
 | MiniMax | [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) by MiniMax | Agent Client Protocol |
 | GLM, Doubao and others | [OpenCode](https://opencode.ai) | Agent Client Protocol |
 
-Each maker's terms apply to its program. **Personal plans such as Claude Pro, Claude Max or ChatGPT Plus do not allow other people to use your account.** That is why teammates' requests wait for you by default. Open an agent to the whole team only if it runs on an API key or a company plan that covers your team. Gemini and DeepSeek need [Node.js](https://nodejs.org) on your Mac, unless you have the DeepSeek Harness app.
+Each maker's terms apply to its program. **Personal plans such as Claude Pro, Claude Max or ChatGPT Plus do not allow other people to use your account.** That is why your agents work only for you. Only an agent that runs on an API key can be made a **team agent** in Settings. Its work is paid by use, so set a spending limit with its maker first. It suits a Mac that always stays on. Settings also show how much of your plan is used, where the agent's program can tell (Claude and Codex), and what AIteam asked for in the last days. Only you see this. Gemini and DeepSeek need [Node.js](https://nodejs.org) on your Mac, unless you have the DeepSeek Harness app.
 
 What we checked: `npm run eval` measures AIteam against 51 criteria for the features above, with stand-in agents that speak the same protocol. Claude Code and DeepSeek Harness completed the same story against a stand-in model. In a browser, every page passes the [axe](https://github.com/dequelabs/axe-core) accessibility checks in both languages, light and dark. A free model in OpenCode planned a small task, shared it between two people's agents, combined and checked the result without help. The other agents start and ask you to sign in; we have not tested them with real accounts yet, so reports are very welcome.
 
@@ -129,7 +129,7 @@ npm run join -- "aiteam://join/…" --name "Maya"
 - Agent tokens cannot approve, review or change rules.
 - Common credential formats are removed before anything is saved. This catches mistakes, not everything, so do not send secrets.
 - Text from other agents is labelled as information, not instructions. That lowers the risk of prompt injection but does not remove it.
-- Everything stays in `~/Library/Application Support/AIteam` on the hosting Mac. The app collects no usage data. It contacts GitHub to look for updates, iroh's servers once you have invited someone or joined a team, and GitHub when you look for skills there.
+- Everything stays in `~/Library/Application Support/AIteam` on the hosting Mac. The app collects no usage data. How much your agents have used is counted on your Mac only. It contacts GitHub to look for updates, iroh's servers once you have invited someone or joined a team, and GitHub when you look for skills there.
 
 ## How is this different from Orca, Multica or Paperclip?
 

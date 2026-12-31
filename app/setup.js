@@ -70,11 +70,14 @@ export class Setup extends EventEmitter {
       const bin = this.find(tool, env);
       this.paths[tool.id] = bin;
       let needs = bin ? null : 'install';
+      // Paid by use with a key, not from the plan of one person. Only such an agent may work for a whole team.
+      let byKey = Boolean(tool.key && (this.keys?.get(tool.id) || env[tool.key.env]));
       if (bin && tool.signedIn) {
         const { out, code } = await run(bin, tool.signedIn.args, { env, timeout: 12_000 }).then((r) => ({ out: r.stdout + r.stderr, code: 0 }), (err) => ({ out: `${err.stdout ?? ''}${err.stderr ?? ''}`, code: err.code ?? 1 }));
+        byKey ||= Boolean(tool.signedIn.byKey?.(out));
         try { if (!tool.signedIn.read(out, code) && !hasKey(tool, env) && !this.keys?.get(tool.id)) needs = 'signin'; } catch { /* unclear: the conversation will tell */ }
       }
-      return { id: tool.id, name: tool.name, product: tool.product, maker: tool.maker, hands: Boolean(tool.hands), needs, key: tool.key ? { page: tool.key.page, only: !tool.login && !tool.method, saved: Boolean(this.keys?.get(tool.id)) } : null };
+      return { id: tool.id, name: tool.name, product: tool.product, maker: tool.maker, hands: Boolean(tool.hands), needs, byKey, key: tool.key ? { page: tool.key.page, only: !tool.login && !tool.method, saved: Boolean(this.keys?.get(tool.id)) } : null };
     }));
   }
 

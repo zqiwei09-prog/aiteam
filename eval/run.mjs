@@ -28,12 +28,12 @@ await once(server, 'listening');
 const url = `http://127.0.0.1:${server.address().port}`;
 for (const a of AGENTS) if (['kimi', 'gemini', 'grok'].includes(a.id)) a.talk = [path.resolve(import.meta.dirname, '../fixtures/worker.mjs')];
 
-function computer(name, tools) {
+function computer(name, tools, keyed = []) {
   const { id, token } = store.addMember(name);
   const team = { key: 'own', name: 'Harbor', url, token };
   let memory = { chats: [], agentAccess: { ...tools } };
   const file = { load: () => memory, save: (x) => { memory = { ...memory, ...structuredClone(x) }; } };
-  const setup = Object.assign(new EventEmitter(), { bin: async () => process.execPath, env: async () => ({ ...process.env }), jobs: new Map(), list: async () => Object.keys(tools).map((t) => { const a = AGENTS.find((x) => x.id === t); return { id: a.id, name: a.name, product: a.product, needs: null }; }) });
+  const setup = Object.assign(new EventEmitter(), { bin: async () => process.execPath, env: async () => ({ ...process.env }), jobs: new Map(), list: async () => Object.keys(tools).map((t) => { const a = AGENTS.find((x) => x.id === t); return { id: a.id, name: a.name, product: a.product, needs: null, byKey: keyed.includes(t) }; }) });
   const secrets = {};
   const library = new LocalLibrary({ dir: path.join(root, name, 'library'), state: () => store.snapshot(id), memory: file, keys: { get: (k) => secrets[k], set: (k, v) => { secrets[k] = v; } } });
   const chats = new Chats({ dir: path.join(root, name, 'chats'), library, home: path.join(root, name, 'AIteam'), setup, version: 'eval', team: () => team, teams: () => [team], memory: file });
@@ -42,7 +42,8 @@ function computer(name, tools) {
   return { id, name, token, team, chats, runner, library, do: (action, body) => call(team, 'human', action, body), folder: (task) => chats.folder(task, null, 'own'),
     async start(task, tool, text) { const title = store.briefs.get(task).title; const [chat] = await chats.join({ task, title, owner: name, members: [{ tool }] }); chats.say({ task, to: [chat], text, owner: name, title }); return chat; } };
 }
-const lin = computer('Lin', { kimi: 'ask' }), maya = computer('Maya', { gemini: 'ask', grok: 'me' }), jun = computer('Jun', { kimi: 'team' });
+// Jun's Kimi runs on an API key and works for the team. Maya once opened hers too, but it runs on her own plan.
+const lin = computer('Lin', { kimi: 'me' }), maya = computer('Maya', { gemini: 'me', grok: 'team' }), jun = computer('Jun', { kimi: 'team' }, ['kimi']);
 const state = () => store.snapshot();
 const brief = (id) => store.briefs.get(id);
 const done = (id) => until(() => ['done', 'failed'].includes(store.jobs.get(id).status), `request ${id}`);
@@ -54,23 +55,28 @@ try {
   const A = '1 Agents in one pool';
   await until(() => state().workers.length === 4, 'the pool');
   check(A, 'Every member’s agents appear for the whole team', state().workers.map((w) => w.name).join() === 'Lin’s Kimi,Maya’s Gemini,Maya’s Grok,Jun’s Kimi');
-  check(A, 'Agents marked private are not offered to others', !store.describeTeam().agents.some((a) => /Grok/.test(a.name)));
+  await until(() => store.worker(`${jun.id}/kimi`)?.share === 'team', 'Jun’s choice');
+  const offered = store.describeTeam(lin.id).agents.map((a) => a.name).join();
+  check(A, 'People are offered their own agents and team agents, nobody else’s', offered === 'Lin’s Kimi,Jun’s Kimi' || offered);
   const pool = await task(lin, { title: 'Pool' });
   check(A, 'A private agent refuses teammates', await lin.do('request', { brief: pool, worker: `${maya.id}/grok`, text: 'x' }).then(() => 'it started', () => true));
   const free = (await lin.do('request', { brief: pool, worker: `${jun.id}/kimi`, text: 'Count to 42' })).id;
   await done(free);
   check(A, 'An agent open to the team starts at once and answers', store.jobs.get(free).reply === 'Forty-two.');
-  const asked = (await lin.do('request', { brief: pool, worker: `${maya.id}/gemini`, text: 'Count to 42' })).id;
+  const given = await task(lin, { title: 'Given' });
+  await lin.do('plan', { brief: given, steps: [{ title: 'Count to 42', who: maya.id }] });
+  await lin.do('flow', { id: given, on: true });
+  const [step] = store.steps(given);
   await new Promise((r) => setTimeout(r, 1200));
-  check(A, 'Otherwise nothing starts before its owner agrees', store.jobs.get(asked).status === 'asked' && state().jobs.find((j) => j.id === asked).needsOk);
-  maya.runner.allow('own', asked);
-  await done(asked);
-  check(A, 'After a yes it runs on the owner’s computer', store.agents.get(store.jobs.get(asked).agent).owner === maya.id);
+  check(A, 'A step for a person starts none of their agents by itself', step.status === 'todo' && ![...store.jobs.values()].some((j) => j.brief === given));
+  await maya.do('step-retry', { id: step.id, owner: `${maya.id}/gemini` });
+  await flowEnds(given);
+  check(A, 'The person can let their own agent do it, on their own computer', step.status === 'done' && store.agents.get(step.doneBy)?.owner === maya.id || step.status);
   store.members.get(maya.id).tools[0].share = 'team'; // a dishonest server claims the owner agreed to everything
   const forged = (await lin.do('request', { brief: pool, worker: `${maya.id}/gemini`, text: 'x' })).id;
   await new Promise((r) => setTimeout(r, 1200));
   check(A, 'The owner’s own computer decides, not the server', store.jobs.get(forged).status === 'asked');
-  store.members.get(maya.id).tools[0].share = 'ask';
+  store.members.get(maya.id).tools[0].share = 'me';
   await maya.do('job-decline', { id: forged });
 
   // ---- 2. giving tasks -------------------------------------------------------
@@ -195,7 +201,7 @@ try {
   check(G, 'An agent can give part of its work to another one', /It came back with: Forty-two/.test(q2.result) || q2.problem || q2.result);
   const a0 = store.jobs.get(free).agent;
   let limit;
-  for (let n = 0; n < 40 && !limit; n += 1) { try { store.request(a0, { brief: own, worker: L, text: 'again' }); } catch (err) { limit = err.message; } }
+  for (let n = 0; n < 40 && !limit; n += 1) { try { store.request(a0, { brief: own, worker: J, text: 'again' }); } catch (err) { limit = err.message; } }
   check(G, 'Agents that keep starting each other are stopped, and a person decides', /A person has to allow more/.test(limit));
   const gate = store.gate(a0, { brief: own, kind: 'send', action: 'Send the offer', because: 'Ready', reversible: false });
   check(G, 'Risky actions still wait for a person', gate.status === 'open' && await call(lin.team, 'human', 'gate', { id: gate.id, verdict: 'approved' }, store.addAgent(lin.id, { name: 'Sly', client: 'x' }).token).then(() => 'an agent approved it', () => true));

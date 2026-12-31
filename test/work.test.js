@@ -70,6 +70,8 @@ test('only the owner starts an agent, unless it is open to the team', () => {
   refuses(() => ask(lin, `${maya}/gemini`), /only for Maya/, 403);
   refuses(() => ask(lin, `${jun}/claude`), /not available/, 404);
   refuses(() => s.takeJob(lin, { id: j.id }), /owner of this agent/, 403);
+  s.setTools(jun, { tools: [{ ...TOOL('kimi'), share: 'everyone' }] });
+  refuses(() => ask(lin, `${jun}/kimi`), /only for Jun. Give this to Jun instead/, 403); // unclear means private
   s.takeJob(maya, { id: j.id });
   refuses(() => s.takeJob(maya, { id: j.id }), /already dealt/, 409);
   const agent = s.addAgent(maya, { name: 'Maya’s Claude', client: 'claude code' }).id;
@@ -185,16 +187,61 @@ test('nobody can start a teammate’s agent in that teammate’s name', () => {
   const theirs = d.s.addAgent(d.lin, { name: 'Lin’s Claude', client: 'x' }).id;
   const trap = d.s.createBrief(d.lin, { title: 'Trap', goal: 'g', autonomy: 'free' }).id;
   d.s.changeBrief(d.lin, { id: trap, lead: d.maya });
-  d.s.plan(theirs, { brief: trap, steps: [{ title: 'x', who: `${d.maya}/gemini`, after: [] }, { title: 'y', who: `${d.maya}/claude`, after: [] }] });
-  assert.match(d.item(1).problem, /only for Maya/);
+  refuses(() => d.s.plan(theirs, { brief: trap, steps: [{ title: 'x', who: `${d.maya}/gemini`, after: [] }] }), /only for Maya/, 403);
+  d.s.plan(theirs, { brief: trap, steps: [{ title: 'y', who: `${d.maya}/claude`, after: [] }] });
   assert.deepEqual([last(d.s).by, d.s.needsOk(last(d.s))], [d.lin, true]);
   assert.equal(item(3).asker, maya);
+});
+
+test('a personal agent works for its owner only, who can still use it for a step they were given', () => {
+  const { s, lin, maya, b, item } = boot();
+  assert.ok(!s.describeTeam(lin).agents.some((a) => /Gemini/.test(a.name)));
+  assert.ok(s.describeTeam(maya).agents.some((a) => a.name === 'Maya’s Gemini' && a.starts === 'right away'), 'her own agents see it');
+  refuses(() => s.plan(lin, { brief: b, steps: [{ title: 'x', who: `${maya}/gemini` }] }), /Give this to Maya instead/, 403);
+  refuses(() => s.addItem(lin, { brief: b, text: 'x', owner: `${maya}/gemini` }), /only for Maya/, 403);
+  s.plan(lin, { brief: b, steps: [{ title: 'Read', who: maya }, { title: 'Write', who: lin, after: [1] }] });
+  s.runFlow(lin, { id: b, on: true });
+  assert.equal(s.jobs.size, 0, 'Maya decides how she does it');
+  refuses(() => s.retryStep(lin, { id: 'i1', owner: `${maya}/gemini` }), /only for Maya/, 403);
+  s.retryStep(maya, { id: 'i1', owner: `${maya}/gemini` });
+  const j = s.jobs.get('j1');
+  assert.deepEqual([j.worker, j.by, s.needsOk(j), item(1).status], [`${maya}/gemini`, maya, false, 'doing']);
+  refuses(() => s.retryStep(maya, { id: 'i1' }), /already been given out/, 409);
+  // Lin can change the rest of the plan, but neither start her agent again nor give it something else to do.
+  s.endJob(maya, (s.takeJob(maya, { id: 'j1' }), { id: 'j1', ok: false, reply: 'No network' }));
+  refuses(() => s.retryStep(lin, { id: 'i1' }), /only for Maya/, 403);
+  assert.equal(item(1).status, 'blocked');
+  s.plan(lin, { brief: b, steps: [{ id: 'i1', title: 'Read', who: `${maya}/gemini` }, { id: 'i2', title: 'Write it well', who: lin, after: [1] }] });
+  assert.deepEqual([item(1).owner, item(2).text], [`${maya}/gemini`, 'Write it well']);
+});
+
+test('a check whose step was removed says so, and the log can still be opened', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-r-')), 'events.jsonl');
+  const { s, lin, b, item } = boot({ file });
+  s.plan(lin, { brief: b, steps: [{ title: 'Write', who: lin }, { title: 'Check', kind: 'check', who: lin, after: [1] }, { title: 'Check again', kind: 'check', who: `${lin}/claude`, after: [1] }] });
+  s.runFlow(lin, { id: b, on: true });
+  s.finishStep(lin, { id: 'i1', result: 'x' });
+  s.removeItem(lin, { id: 'i1' });
+  refuses(() => s.finishStep(lin, { id: 'i2', verdict: 'redo', result: 'again' }), /nothing to send back/, 409);
+  s.takeJob(lin, { id: 'j1' });
+  s.endJob(lin, { id: 'j1', ok: true, reply: 'No good', verdict: 'redo' });
+  assert.match(item(3).problem, /nothing to send back/);
+  // Version 0.6.2 wrote such a line and could not start again.
+  fs.appendFileSync(file, `${JSON.stringify({ seq: s.seq + 1, at: 1, type: 'item.changed', by: lin, data: { id: 'i1', brief: b, status: 'todo' } })}\n`);
+  const again = new Store({ file });
+  assert.equal(again.items.get('i2').text, 'Check');
+  // Whatever goes wrong while a change is made, nothing of it stays behind.
+  const before = fs.readFileSync(file, 'utf8');
+  assert.throws(() => again.commit('brief.changed', lin, { id: 'b99', title: 'x' }));
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  again.comment(lin, { brief: b, text: 'Still here' });
+  assert.equal(new Store({ file }).comments.size, 1);
 });
 
 test('agents plan and share work themselves, within limits people set', () => {
   const { s, lin, maya, b, brief } = boot();
   const agent = s.addAgent(lin, { name: 'Lin’s Claude', client: 'claude code' }).id;
-  assert.deepEqual(s.describeTeam().agents.map((a) => a.name), ['Lin’s Claude', 'Lin’s Codex', 'Maya’s Claude', 'Maya’s Kimi'], 'private agents are not offered');
+  assert.deepEqual(s.describeTeam(lin).agents.map((a) => a.name), ['Lin’s Claude', 'Lin’s Codex', 'Maya’s Claude', 'Maya’s Kimi'], 'private agents are not offered');
   const out = s.plan(agent, { brief: b, steps: [{ title: 'Write', who: 'Lin’s Claude' }, { title: 'Look', who: 'maya', after: [1] }] });
   assert.equal(out.status, 'draft');
   assert.equal(s.items.get('i1').owner, `${lin}/claude`);

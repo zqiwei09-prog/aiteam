@@ -5,6 +5,7 @@ import { LanguageSelect } from './language.js';
 import { SetUp } from './chat.js';
 import { Header } from './views.js';
 import { ShareMenu } from './work.js';
+import { Usage, useUsage } from './usage.js';
 
 const Row = ({ title, text, children, tag = 'div' }) => html`<${tag} class="setting"><div><h3>${title}</h3>${text && html`<p>${text}</p>`}</div>${children}<//>`;
 
@@ -32,11 +33,12 @@ function AppSettings() {
 function AgentSettings() {
   const [sharing, setSharing] = useState(null);
   const [setting, setSetting] = useState(null); // the agent whose key is being changed
+  const [usage, asking] = useUsage(true);
   useEffect(() => { native.sharing({}).then(setSharing); }, []);
   if (!app.agents) return null;
   const forget = async (a) => { try { await native.setKey({ id: a.id, value: '' }); app.agents = await native.agents(); app.redraw(); toast(t('Key removed')); } catch (err) { toast(err.message); } };
-  return html`<section><h2>Agents on this Mac</h2><p class="soft">Each one uses your own account or API key with its maker.</p>
-    <ul class="members">${app.agents.map((a) => html`<li key=${a.id}><span><b>${a.name}</b><small>${a.product}, ${a.maker}${a.key?.saved ? html` · <span>API key saved</span> <button type="button" class="text-button" onClick=${() => forget(a)}>Remove</button>` : ''}</small></span>${a.needs || app.jobs[a.id]?.state === 'running' || setting === a.id ? html`<${SetUp} tool=${a.id} compact />` : app.state.members.length > 1 && sharing ? html`<${ShareMenu} tool=${`${app.state.me}/${a.id}`} value=${sharing.share[a.id] ?? 'ask'} onChange=${async (mode) => setSharing(await native.sharing({ tool: a.id, mode }))} />` : html`<span class="on-mac"><${Icon} name="check" size=${14} /> Ready</span>`}</li>`)}</ul>
+  return html`<section><h2>Agents on this Mac</h2><p class="soft">They use your own accounts, so only you can give them work. An agent that runs on an API key can work for the whole team. How much you have used is shown only here, on this Mac. The percentages count everything you do with that account, also outside AIteam.</p>
+    <ul class="members">${app.agents.map((a) => html`<li key=${a.id}><span><b>${a.name}</b><small>${a.product}, ${a.maker}${a.key?.saved ? html` · <span>API key saved</span> <button type="button" class="text-button" onClick=${() => forget(a)}>Remove</button>` : ''}</small></span>${a.needs || app.jobs[a.id]?.state === 'running' || setting === a.id ? html`<${SetUp} tool=${a.id} compact />` : app.state.members.length > 1 && sharing ? html`<${ShareMenu} tool=${`${app.state.me}/${a.id}`} value=${sharing.share[a.id]} onChange=${async (mode) => setSharing(await native.sharing({ tool: a.id, mode }))} />` : html`<span class="on-mac"><${Icon} name="check" size=${14} /> Ready</span>`}${!a.needs && html`<${Usage} u=${usage[a.id]} asking=${asking} />`}</li>`)}</ul>
     <h2>Groups <span class="push"><${Button} kind="small" icon="plus" onClick=${() => openDialog('group')}>New group<//></span></h2>
     ${app.groups.length ? html`<ul class="members">${app.groups.map((g) => html`<li key=${g.id}><span><b>${g.name}</b><small>${g.members.map((m) => toolOf(m.tool)?.name).join(g.relay ? ' → ' : ' + ')}</small></span><${Button} kind="small" onClick=${() => openDialog('group', { id: g.id })}>Edit<//></li>`)}</ul>` : html`<p class="soft">For example, one agent writes and another one checks.</p>`}
     ${sharing && html`<${Row} tag="label" title=${t('Show the team how agents work')} text=${t('Teammates see the model, the steps and the files of your agents, so they can follow and take over. Turn this off to share only the messages.')}><input type="checkbox" class="switch" name="open" checked=${!sharing.keepPrivate} onChange=${async (e) => setSharing(await native.sharing({ keepPrivate: !e.target.checked }))} /><//>`}

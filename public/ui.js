@@ -60,8 +60,8 @@ export const you = (id) => (isMe(id) ? t('you') : nameOf(id));
 export const You = (id) => (isMe(id) ? t('You') : nameOf(id));
 export const member = (id) => app.state.members.find((m) => m.id === id);
 export const agent = (id) => { const w = worker(id); return w ? { id, name: w.name, owner: w.member, now: { state: w.ready ? 'idle' : 'new' } } : app.state.agents.find((a) => a.id === id); };
-/** Agents this person may start, their own first. */
-export const startable = () => app.state.workers.filter((w) => w.ready && (isMe(w.member) || w.share !== 'me')).sort((a, b) => isMe(b.member) - isMe(a.member));
+/** Agents this person may start: their own first, then those that work for the whole team. */
+export const startable = () => app.state.workers.filter((w) => w.ready && (isMe(w.member) || w.share === 'team')).sort((a, b) => isMe(b.member) - isMe(a.member));
 export const task = (id) => app.state.briefs.find((b) => b.id === id);
 export const decision = (id) => app.state.decisions.find((d) => d.id === id);
 export const REQUESTS = { g: 'gates', q: 'questions', c: 'conflicts', r: 'deliveries' };
@@ -224,7 +224,16 @@ export const MenuGroup = ({ title, children }) => html`<div role="group" aria-la
 /** Like a menu, for content that stays open while the person changes several things. */
 export function Popover({ trigger, label, children, align = 'left', up = false, wide = false, onOpen }) {
   const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState({ up });
   const root = useRef();
+  /** Opens where there is room, so the first entries never end up outside the window. */
+  const toggle = () => {
+    const at = root.current.getBoundingClientRect();
+    const above = at.top - 14, below = window.innerHeight - at.bottom - 14;
+    const goUp = up && (above >= 320 || above >= below);
+    if (!open) setPlace({ up: goUp, room: Math.max(160, Math.min(window.innerHeight / 2, goUp ? above : below)) });
+    setOpen(!open);
+  };
   useEffect(() => {
     if (!open) return undefined;
     onOpen?.();
@@ -234,8 +243,8 @@ export function Popover({ trigger, label, children, align = 'left', up = false, 
     document.addEventListener('keydown', key, true);
     return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', key, true); };
   }, [open]);
-  return html`<div class="menu" ref=${root}><button type="button" class="menu-trigger" aria-haspopup="dialog" aria-expanded=${open} aria-label=${label} title=${label} onClick=${() => setOpen(!open)}>${trigger}</button>
-    ${open && html`<div class="menu-list panel ${align} ${up ? 'up' : ''} ${wide ? 'wide' : ''}" role="dialog" aria-label=${label}>${typeof children === 'function' ? children(() => setOpen(false)) : children}</div>`}</div>`;
+  return html`<div class="menu" ref=${root}><button type="button" class="menu-trigger" aria-haspopup="dialog" aria-expanded=${open} aria-label=${label} title=${label} onClick=${toggle}>${trigger}</button>
+    ${open && html`<div style=${place.room && { maxHeight: `${place.room}px` }} class="menu-list panel ${align} ${place.up ? 'up' : ''} ${wide ? 'wide' : ''}" role="dialog" aria-label=${label}>${typeof children === 'function' ? children(() => setOpen(false)) : children}</div>`}</div>`;
 }
 
 /** Picks a person (and optionally an agent). */

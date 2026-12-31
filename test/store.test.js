@@ -256,3 +256,17 @@ test('an agent that was added but never used makes room for a new one of the sam
   now += 2 * 3600_000;
   assert.throws(() => s.addAgent(me, { name: 'Lin’s Claude', client: 'x', reuse: true }), /already used/);
 });
+
+test('an agent that comes back does not take the place of a newer one', () => {
+  let now = 1e12;
+  const s = new Store({ now: () => now });
+  const lin = s.addMember('Lin').id, bo = s.addMember('Bo').id;
+  s.addAgent(lin, { name: 'Lin’s Claude', client: 'c' });
+  const newer = s.addAgent(bo, { name: 'Bo’s Codex', client: 'c' });
+  s.markConnected(newer.id);
+  now += 2 * 3600_000;
+  assert.equal(s.addAgent(lin, { name: 'Lin’s Claude', client: 'c', reuse: true }).id, 'a1');
+  assert.equal(s.addAgent(lin, { name: 'Lin’s Gemini', client: 'c' }).id, 'a3');
+  assert.ok(s.authenticate(newer.token), 'its key still works');
+  assert.equal(s.agents.get('a2').owner, bo);
+});

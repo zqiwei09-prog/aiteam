@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { agentTool, introduction } from './agents.js';
-import { driverFor } from './drivers.js';
+import { driverFor, real } from './drivers.js';
 import { call, download, upload } from './team.js';
 import { handleRpc } from '../src/mcp.js';
 
@@ -34,6 +34,22 @@ const hashOf = async (at) => { const h = createHash('sha256'); for await (const 
 export function free(dir, name) {
   const { name: base, ext } = path.parse(name);
   for (let n = 1; ; n += 1) { const at = path.join(dir, n === 1 ? name : `${base} ${n}${ext}`); if (!exists(at)) return at; }
+}
+
+/**
+ * What "always" covers when Claude Code asks again: the same command, the same website, or files in the same folder.
+ * Hidden files and folders, such as ~/.ssh, hold settings and keys, so each of them is asked about by itself.
+ */
+export function sameAgain(name, input = {}, cwd = '/') {
+  if (name === 'Bash') return `Bash ${input.command}`;
+  if (name === 'WebFetch') return `WebFetch ${URL.canParse(input.url) ? new URL(input.url).host : input.url}`;
+  const file = input.file_path ?? input.notebook_path ?? input.path;
+  if (file) {
+    const at = real(path.resolve(cwd, file));
+    const change = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(name);
+    return `${change ? 'change' : name} ${input.path || at.split(path.sep).some((p) => p.startsWith('.')) ? at : path.dirname(at)}`;
+  }
+  return name === 'WebSearch' || name.startsWith('mcp__') ? name : `${name} ${JSON.stringify(input)}`;
 }
 
 export class Chats extends EventEmitter {
@@ -385,6 +401,8 @@ export class Chats extends EventEmitter {
     driver.on('model', now(({ name }) => { c.answers = name; this.report(c); this.changed(c); }));
     driver.on('options', (o) => this.keepOptions(c.tool, o));
     driver.on('refused', ({ model }) => { const all = this.memory.load().refused; this.memory.save({ refused: { ...all, [c.tool]: { ...all?.[c.tool], [model]: Date.now() } } }); });
+    driver.on('usage', (e) => this.used(c.tool, e));
+    driver.on('limits', (e) => this.keepLimits(c.tool, e));
     driver.on('text', now((e) => this.text(c, e)));
     driver.on('step', now((e) => this.step(c, e)));
     driver.on('ask', now((e) => { c.items.push({ id: e.id, type: 'ask', at: Date.now(), kind: e.kind, title: e.title, detail: e.detail?.slice(0, 4000), always: e.always }); this.set(c, 'asking'); }));
@@ -440,6 +458,7 @@ export class Chats extends EventEmitter {
   /** The end of a turn: the last message goes to the team, then whatever waits is dealt with. */
   done(c) {
     if (c.state === 'idle') return;
+    this.used(c.tool, { turns: 1 });
     for (const i of c.items) if (i.type === 'steps') for (const s of i.list) if (s.status === 'working') s.status = 'done';
     const from = c.items.findLastIndex((i) => i.posted || i.type === 'turn');
     const said = c.items.slice(from + 1).filter((i) => i.type === 'said' && i.text.trim());
@@ -582,6 +601,54 @@ export class Chats extends EventEmitter {
     } catch { return known ?? { models: [], efforts: [] }; } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
   }
 
+  // ---- what the agents here use ----------------------------------------------
+
+  /** Adds to today's count. It stays on this Mac: how much of a plan somebody uses is nobody else's business. */
+  used(tool, more) {
+    const all = this.memory.load().usage ?? {};
+    const today = new Date().toLocaleDateString('sv');
+    const days = Object.fromEntries(Object.entries(all[tool]?.days ?? {}).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, 31));
+    const { currency = days[today]?.currency, ...counts } = more;
+    // Two currencies cannot be added up, so a cost in another one is left out.
+    if (counts.cost && days[today]?.cost && days[today].currency !== currency) delete counts.cost;
+    const sum = { ...days[today] };
+    for (const [k, v] of Object.entries(counts)) sum[k] = (sum[k] ?? 0) + v;
+    this.memory.save({ usage: { ...all, [tool]: { ...all[tool], days: { ...days, [today]: { ...sum, ...(sum.cost && { currency: days[today]?.cost ? days[today].currency : currency }) } } } } });
+  }
+  keepLimits(tool, limits) { const all = this.memory.load().usage ?? {}; this.memory.save({ usage: { ...all, [tool]: { ...all[tool], limits: { ...limits, at: Date.now() } } } }); }
+
+  /**
+   * For every agent that is ready: the last seven days, and how much of the plan is used if its program can tell.
+   * `fresh` asks the programs again, which costs nothing, but takes a few seconds.
+   */
+  async usage({ tools, fresh }) {
+    const ready = tools.filter((t) => !t.needs);
+    if (fresh) await Promise.all(ready.map((t) => this.lookAtLimits(t)));
+    const all = this.memory.load().usage ?? {};
+    const from = (back) => new Date(Date.now() - back * 86_400_000).toLocaleDateString('sv');
+    const add = (days) => {
+      const { currency } = days.find((d) => d.cost) ?? {};
+      return days.reduce((s, d) => ({ turns: s.turns + (d.turns ?? 0), in: s.in + (d.in ?? 0), cached: s.cached + (d.cached ?? 0), out: s.out + (d.out ?? 0), cost: s.cost + (d.currency === currency ? d.cost ?? 0 : 0), currency }), { turns: 0, in: 0, cached: 0, out: 0, cost: 0, currency });
+    };
+    return Object.fromEntries(ready.map((t) => {
+      const { days = {}, limits } = all[t.id] ?? {};
+      const windows = (limits?.windows ?? []).map((w) => (w.resets && w.resets < Date.now() ? { ...w, used: 0, resets: null } : w));
+      return [t.id, { byKey: Boolean(t.byKey), tells: Boolean(driverFor(agentTool(t.id)).limits), limits: limits && !t.byKey ? { ...limits, windows } : null, today: add([days[from(0)] ?? {}]), week: add(Object.entries(days).filter(([d]) => d > from(7)).map(([, d]) => d)) }];
+    }));
+  }
+  async lookAtLimits({ id, byKey }) {
+    const tool = agentTool(id), Driver = driverFor(tool);
+    if (byKey || !Driver.limits || Date.now() - (this.memory.load().usage?.[id]?.limits?.at ?? 0) < 120_000) return;
+    this.looks ??= new Map();
+    if (!this.looks.has(id)) {
+      this.looks.set(id, (async () => {
+        const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-look-'));
+        try { this.keepLimits(id, await Driver.limits({ bin: await this.setup.bin(id), args: [], cwd, env: await this.setup.env(), version: this.version })); } catch { /* the last numbers stay, with their time */ } finally { this.looks.delete(id); fs.rmSync(cwd, { recursive: true, force: true }); }
+      })());
+    }
+    await this.looks.get(id);
+  }
+
   // ---- Claude Code's permission questions ----------------------------------
 
   /** Claude Code asks a tool of ours before it does something it may not. It is only reachable from this Mac, with a key. */
@@ -620,7 +687,7 @@ export class Chats extends EventEmitter {
       open.answer = 'gone'; // nobody listens for the answer any more
       if (c.state === 'asking' && !c.items.some((i) => i.type === 'ask' && !i.answer)) this.set(c, 'working'); else this.changed(c);
     });
-    const same = args.tool_name === 'Bash' ? `Bash ${args.input.command}` : args.tool_name;
+    const same = sameAgain(args.tool_name, args.input, c.driver.cwd);
     const result = always.has(same) ? { behavior: 'allow', updatedInput: args.input } : await c.driver.permission(args);
     if (result.behavior === 'allow' && c.items.findLast((i) => i.type === 'ask' && i.id === args.tool_use_id)?.answer === 'always') always.add(same);
     clearInterval(alive);

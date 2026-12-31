@@ -98,8 +98,16 @@ class Base extends EventEmitter {
 
   commit(type, by, data) {
     const event = { seq: this.seq + 1, at: this.now(), type, by, data: redactDeep(data) };
-    if (this.file) fs.appendFileSync(this.file, JSON.stringify(event) + '\n', { mode: 0o600 });
-    this.apply(event);
+    const { seq } = this;
+    const size = this.file && fs.existsSync(this.file) ? fs.statSync(this.file).size : 0;
+    try {
+      if (this.file) fs.appendFileSync(this.file, JSON.stringify(event) + '\n', { mode: 0o600 });
+      this.apply(event);
+    } catch (err) { // what cannot be applied now could not be read at the next start either
+      this.seq = seq;
+      if (this.file && fs.existsSync(this.file)) fs.truncateSync(this.file, size);
+      throw err;
+    }
     this.emit('change', event);
     return event;
   }
@@ -113,7 +121,7 @@ class Base extends EventEmitter {
       if (this.feed.length > 200) this.feed.shift();
     }
     const put = (map, prefix, extra) => {
-      this.counters[prefix] = Number(data.id.slice(prefix.length));
+      this.counters[prefix] = Math.max(this.counters[prefix] ?? 0, Number(data.id.slice(prefix.length))); // an agent that comes back has an old number
       map.set(data.id, { ...data, ...extra, by, at, updated: seq });
     };
     const patch = (map, id, changes) => Object.assign(map.get(id), changes, { updated: seq });
@@ -142,7 +150,7 @@ class Base extends EventEmitter {
         break;
       case 'brief.changed': patch(this.briefs, data.id, data); break;
       case 'item.added': put(this.items, 'i', { status: 'todo' }); break;
-      case 'item.changed': patch(this.items, data.id, data); break;
+      case 'item.changed': if (this.items.has(data.id)) patch(this.items, data.id, data); break; // up to 0.6.2, a step could be sent back after it was removed
       case 'item.removed': this.items.delete(data.id); break;
       case 'comment.added': put(this.comments, 'n', {}); break;
       case 'request.routed': patch(this.requests(data.id), data.id, { routed: data.to }); break;
@@ -418,7 +426,7 @@ class Base extends EventEmitter {
   addItem(by, { brief, text: words, owner }) {
     const b = this.brief(brief);
     const id = this.nextId('i');
-    this.commit('item.added', by, { id, brief: b.id, text: text(words, 'text', { max: 200 }), owner: this.assignee(owner), asker: this.personOf(by) });
+    this.commit('item.added', by, { id, brief: b.id, text: text(words, 'text', { max: 200 }), owner: this.assignee(owner, by), asker: this.personOf(by) });
     return { id };
   }
 
@@ -435,7 +443,7 @@ class Base extends EventEmitter {
       if (!ITEM_STATES.includes(status)) throw new RuleError(`status must be one of ${ITEM_STATES.join(', ')}.`);
       next.status = status;
     }
-    if (owner !== undefined) next.owner = this.assignee(owner);
+    if (owner !== undefined) next.owner = this.assignee(owner, by);
     else if (status === 'doing' && !item.owner) next.owner = by;
     if (words !== undefined) next.text = text(words, 'text', { max: 200 });
     if (words !== undefined || owner !== undefined) {
@@ -453,12 +461,12 @@ class Base extends EventEmitter {
     this.advance(b.id);
   }
 
-  assignee(id) {
+  assignee(id, by) {
     if (!id) return null;
     if (String(id).includes('/')) {
       const w = this.worker(id);
       if (!w) throw new RuleError('This agent is not available any more.', 404);
-      return w.id;
+      return this.usable(w.id, by);
     }
     return this.agents.has(id) ? this.agentIds([id])[0] : this.person(id);
   }

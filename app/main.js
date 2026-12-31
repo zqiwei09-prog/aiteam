@@ -237,10 +237,10 @@ const ACTIONS = {
     return added.map((f) => path.basename(f));
   },
   // The pool: who may use this person's agents, and requests from teammates.
-  sharing(change = {}) {
-    if (change.tool) runner.setShare(String(change.tool), change.mode);
+  async sharing(change = {}) {
+    if (change.tool) await runner.setShare(String(change.tool), change.mode);
     if (typeof change.keepPrivate === 'boolean') save({ keepPrivate: change.keepPrivate });
-    return { share: settings.agentAccess, keepPrivate: settings.keepPrivate };
+    return { share: Object.fromEntries((runner.tools ?? []).map((t) => [t.id, runner.share(t.id)])), keepPrivate: settings.keepPrivate };
   },
   allowJob: (id) => runner.allow(chats.team().key, String(id)),
   /** Puts files into a task without telling an agent on this Mac, for work that teammates' agents do. */
@@ -257,6 +257,8 @@ const ACTIONS = {
   leaveChat: (id) => chats.leave(id),
   // How an agent works: its model, how hard it thinks, and what it may do without asking.
   options: (tool) => chats.options(String(tool)),
+  /** What the agents on this Mac have used. It is shown here and never sent to the team. */
+  usage: ({ fresh = false } = {}) => chats.usage({ tools: runner.tools ?? [], fresh: Boolean(fresh) }),
   adjust: ({ chat, ...change }) => chats.adjust(String(chat), change),
   defaults(change = {}) {
     if (['ask', 'folder', 'read'].includes(change.mode)) save({ mode: change.mode });

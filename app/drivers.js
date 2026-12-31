@@ -5,6 +5,8 @@
 //   text {id, delta}      part of a message to the person; a new id starts a new message
 //   step {id, title, kind, status, detail}   something the agent does: read, edit, run, search, think, other
 //   ask {id, title, detail, kind, always}    needs the person's permission; answer with respond()
+//   usage {in, cached, out, cost, currency}   what was used since the last time; cost is the program's own estimate
+//   limits {plan, windows}   how much of the plan is used, as [{minutes, name, used, resets}]; used is 0 to 100
 //   done {}               the agent has finished its turn
 //   problem {text, signIn}  the turn failed; signIn is true when the person has to sign in first
 import { spawn } from 'node:child_process';
@@ -21,7 +23,7 @@ const NO_LINE = /ECONNREFUSED|ConnectionRefused|ENOTFOUND|EHOSTUNREACH|ENETUNREA
 const short = (s, n = 160) => { const one = String(s ?? '').replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n)}…` : one; };
 
 /** Where a path really leads, also when the file is not there yet. A link inside a folder must not open the way out of it. */
-const real = (at) => { try { return fs.realpathSync(at); } catch { const up = path.dirname(at); return up === at ? at : path.join(real(up), path.basename(at)); } };
+export const real = (at) => { try { return fs.realpathSync(at); } catch { const up = path.dirname(at); return up === at ? at : path.join(real(up), path.basename(at)); } };
 
 /** Turns what a program reports into something a person can act on. `env` is what the program was started with. */
 export function explain(message, env = {}) {
@@ -109,6 +111,13 @@ class Driver extends EventEmitter {
   }
   get running() { return Boolean(this.program && !this.program.ended); }
   fail(message) { this.emit('problem', { text: short(explain(message, this.env), 500) || 'The agent stopped without saying why.', signIn: SIGN_IN.test(message ?? '') && !NO_LINE.test(message ?? '') }); }
+  /** Reports what was added to a running total. `before` is the last total, or nothing if it is not known. */
+  tellUsage(total, before) {
+    if (!before) return;
+    const more = Object.fromEntries(['in', 'cached', 'out', 'cost'].map((k) => [k, Math.max(0, (total[k] ?? 0) - (before[k] ?? 0))]));
+    if (Object.values(more).some(Boolean)) this.emit('usage', { ...more, currency: total.currency ?? 'USD' });
+  }
+  tellLimits(limits) { if (limits?.windows.length) this.emit('limits', limits); }
   tellModel(name) { if (typeof name === 'string' && name) this.emit('model', { name }); }
   close() { this.program?.kill(); }
 }
@@ -119,7 +128,30 @@ const CLAUDE_STEPS = { Read: 'read', Glob: 'search', Grep: 'search', LS: 'read',
 
 const choices = (...ids) => ids.map((id) => ({ id, name: id[0].toUpperCase() + id.slice(1) }));
 
+const CLAUDE_WINDOWS = { five_hour: [300], seven_day: [10080], seven_day_opus: [10080, 'Opus'], seven_day_sonnet: [10080, 'Sonnet'] };
+/** Adds up what Claude Code counted for every model it used. */
+const claudeTotal = (models) => Object.values(models ?? {}).reduce((sum, m) => ({ in: sum.in + (m.inputTokens ?? 0) + (m.cacheReadInputTokens ?? 0) + (m.cacheCreationInputTokens ?? 0), cached: sum.cached + (m.cacheReadInputTokens ?? 0), out: sum.out + (m.outputTokens ?? 0), cost: sum.cost + (m.costUSD ?? 0) }), { in: 0, cached: 0, out: 0, cost: 0 });
+export function claudeLimits({ subscription_type: plan, rate_limits: all } = {}) {
+  const row = ([minutes, name], w) => (Number.isFinite(w?.utilization) ? [{ minutes, name, used: w.utilization, resets: Date.parse(w.resets_at) || null }] : []);
+  return { plan: plan ?? null, windows: all ? [...Object.entries(CLAUDE_WINDOWS).flatMap(([k, kind]) => row(kind, all[k])), ...(all.model_scoped ?? []).flatMap((w) => row([10080, w.display_name], w))].filter((w, n, list) => list.findIndex((x) => x.minutes === w.minutes && x.name === w.name) === n) : [] };
+}
+
 export class ClaudeDriver extends Driver {
+  /** Asks how much of the plan is used. This sends no message and uses nothing. */
+  static async limits(setup) {
+    const d = new ClaudeDriver(setup);
+    try {
+      return await new Promise((resolve, reject) => {
+        setTimeout(() => reject(new Error('No answer.')), 20_000).unref();
+        d.on('end', (reason) => reject(new Error(reason)));
+        d.on('limits', resolve);
+        d.run(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']);
+        d.look();
+      });
+    } finally { d.close(); }
+  }
+  /** Older versions do not know this question. Then the numbers that come with the answers have to do. */
+  look() { this.lookedAt = Date.now(); this.program?.write({ type: 'control_request', request_id: `usage-${this.lookedAt}`, request: { subtype: 'get_usage', skip_behaviors: true } }); }
   /** Claude Code always knows these short names, whatever the current versions are. */
   static async options() { return { models: choices('fable', 'opus', 'sonnet', 'haiku'), efforts: choices('low', 'medium', 'high', 'xhigh', 'max') }; }
   async start() {
@@ -129,9 +161,17 @@ export class ClaudeDriver extends Driver {
       ...this.places.flatMap((p) => ['--add-dir', p.path]),
       '--append-system-prompt', this.introduction, '--mcp-config', this.config, '--allowedTools', 'mcp__aiteam',
       '--disallowedTools', ['AskUserQuestion', ...(this.mode === 'read' ? ['Write', 'Edit', 'NotebookEdit', 'Bash'] : []), ...this.places.filter((p) => !p.write).map((p) => `Edit(/${p.path}/**)`)].join(',')]);
+    this.spent = this.resume ? null : claudeTotal(); // an old conversation goes on counting from where it was
+    this.look();
   }
   send(text) { this.program.write({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }); }
   hear(m) {
+    if (m.type === 'control_response' && /^usage-/.test(m.response?.request_id)) {
+      const said = m.response.response;
+      if (said?.session && !this.heard) this.spent ??= claudeTotal(said.session.model_usage);
+      this.tellLimits(claudeLimits(said));
+      return;
+    }
     if (m.type === 'system' && m.subtype === 'init') { this.emit('session', { id: m.session_id }); this.tellModel(m.model); }
     if (m.parent_tool_use_id) return; // the work of helpers that Claude started itself
     if (m.type === 'stream_event') {
@@ -145,6 +185,12 @@ export class ClaudeDriver extends Driver {
     }
     if (m.type === 'user' && Array.isArray(m.message?.content)) for (const c of m.message.content) if (c.type === 'tool_result') this.emit('step', { id: c.tool_use_id, status: c.is_error ? 'failed' : 'done' });
     if (m.type === 'result') {
+      const total = claudeTotal(m.modelUsage);
+      const last = m.usage ?? {}; // what an old conversation used before is not known if the program could not say it
+      this.tellUsage(total, this.spent ?? { ...total, in: total.in - (last.input_tokens ?? 0) - (last.cache_read_input_tokens ?? 0) - (last.cache_creation_input_tokens ?? 0), cached: total.cached - (last.cache_read_input_tokens ?? 0), out: total.out - (last.output_tokens ?? 0) });
+      this.spent = total;
+      this.heard = true;
+      if (Date.now() - (this.lookedAt ?? 0) > 60_000) this.look();
       if (m.is_error) this.fail(this.error ?? m.result ?? m.errors?.join(' ') ?? m.subtype); else this.emit('done', {});
       this.error = null;
     }
@@ -171,7 +217,21 @@ export function describeClaude(name, input = {}, cwd = '') {
 
 // ---- Codex -----------------------------------------------------------------
 
+export const codexLimits = (r) => ({ plan: r?.planType ?? null, windows: [r?.primary, r?.secondary].filter((w) => Number.isFinite(w?.usedPercent)).map((w) => ({ minutes: w.windowDurationMins ?? null, used: w.usedPercent, resets: w.resetsAt ? w.resetsAt * 1000 : null })) });
+const codexTotal = (t) => ({ in: t.inputTokens, cached: t.cachedInputTokens, out: t.outputTokens });
+
 export class CodexDriver extends Driver {
+  /** Asks how much of the plan is used. This sends no message and uses nothing. */
+  static async limits(setup) {
+    const d = new CodexDriver(setup);
+    d.on('end', () => {});
+    d.run(['app-server']);
+    try {
+      await d.program.call('initialize', { clientInfo: { name: 'aiteam', title: 'AIteam', version: setup.version } });
+      d.program.write({ jsonrpc: '2.0', method: 'initialized' });
+      return codexLimits((await d.program.call('account/rateLimits/read', null)).rateLimits);
+    } finally { d.close(); }
+  }
   static async options(setup) {
     const d = new CodexDriver(setup);
     d.on('end', () => {});
@@ -195,6 +255,8 @@ export class CodexDriver extends Driver {
     const { thread, model } = this.resume ? await this.program.call('thread/resume', { threadId: this.resume, ...options }) : await this.program.call('thread/start', options);
     this.thread = thread.id;
     this.answers = model;
+    this.spent = this.resume ? null : {};
+    this.program.call('account/rateLimits/read', null).then(({ rateLimits }) => { this.limits = rateLimits; this.tellLimits(codexLimits(rateLimits)); }, () => {}); // not with an API key
     this.emit('session', { id: thread.id });
     // Codex begins with its newest model, also for accounts that may not use it yet. What a person chose is always tried.
     if (!this.model && this.avoid?.includes(model)) await this.another();
@@ -229,7 +291,17 @@ export class CodexDriver extends Driver {
     if (this.program.settle(m)) return;
     const p = m.params ?? {};
     if (m.id !== undefined && m.method) { this.request(m); return; }
+    if (m.method === 'account/rateLimits/updated') { // names only what changed, and also counts for single models
+      if (this.limits && (p.rateLimits.limitId ?? this.limits.limitId) === this.limits.limitId) { this.limits = { ...this.limits, ...Object.fromEntries(Object.entries(p.rateLimits).filter(([, v]) => v !== null)) }; this.tellLimits(codexLimits(this.limits)); }
+      return;
+    }
     if (p.threadId && this.thread && p.threadId !== this.thread) return;
+    if (m.method === 'thread/tokenUsage/updated') {
+      const total = codexTotal(p.tokenUsage.total), last = codexTotal(p.tokenUsage.last);
+      // An old conversation first repeats what it had used before.
+      if (p.turnId === this.turn) this.tellUsage(total, this.spent ?? { in: total.in - last.in, cached: total.cached - last.cached, out: total.out - last.out });
+      this.spent = total;
+    }
     if (m.method === 'turn/started') this.turn = p.turn.id;
     if (m.method === 'item/agentMessage/delta') { this.streamed = p.itemId; this.emit('text', { id: p.itemId, delta: p.delta }); }
     if (m.method === 'item/started' || m.method === 'item/completed') {
@@ -346,11 +418,16 @@ export class AcpDriver extends Driver {
   }
   hear(m) {
     if (this.program.settle(m)) return;
-    if (m.method === 'session/update' && !this.silent) this.update(m.params.update);
+    if (m.method === 'session/update' && (!this.silent || m.params.update.sessionUpdate === 'usage_update')) this.update(m.params.update);
     if (m.method === 'session/request_permission') this.permission(m);
     else if (m.id !== undefined && m.method) this.program.write({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'AIteam does not support this.' } });
   }
   update(u) {
+    if (u.sessionUpdate === 'usage_update' && u.cost) {
+      const total = { cost: Number(u.cost.amount) || 0, currency: u.cost.currency };
+      this.tellUsage(total, this.spent ?? (this.resume ? null : {}));
+      this.spent = total;
+    }
     if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') this.emit('text', { id: `m${this.block}`, delta: u.content.text });
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       this.block += 1; // text after a step is a new message

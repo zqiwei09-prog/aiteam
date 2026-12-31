@@ -1,7 +1,7 @@
 // The heart of the app: say what you need, and talk with agents and teammates about it.
 import { html, t, plural, useState, useEffect, useRef, native, app, act, go, toast, openDialog, closeDialog, isAgent, isMe, nameOf, fullName, You, agent, task, worker, startable, chatsOf, toolOf, outputsOf, ago,
   Icon, Avatar, Button, IconButton, Field, Menu, MenuItem } from './ui.js';
-import { AgentMenu, Composer, RecipientMenu, agentName, draft, isRemote, local, spellOut } from './composer.js';
+import { AgentMenu, Composer, RecipientMenu, agentName, draft, isRemote, local, spellOut, usable } from './composer.js';
 import { tError } from './i18n.js';
 import { Markdown } from './markdown.js';
 import { Chip, fileIcon, look } from './work.js';
@@ -10,7 +10,7 @@ export { draft };
 const remembered = (key, fallback) => { try { return JSON.parse(localStorage.getItem(`aiteam-${key}`)) ?? fallback; } catch { return fallback; } };
 const remember = (key, value) => localStorage.setItem(`aiteam-${key}`, JSON.stringify(value));
 
-/** The first agent that is ready, unless the person chose one before. */
+/** What the person chose last time. usable() makes sure it can really start. */
 const lastWho = () => { const who = remembered('who', null); return who?.group || who?.tools?.length ? who : { tools: ['claude'], group: null }; };
 
 /** A short name for a task, taken from the first words of what the person wrote. */
@@ -63,8 +63,9 @@ export function NewView() {
   const [plan, setPlan] = useState(null); // null, 'ask' or 'free'
   const [mode, setMode] = useState(app.defaults.mode);
   useEffect(() => { app.pickGroup = (id) => choose({ group: id, tools: [] }); return () => { app.pickGroup = null; }; });
-  const choose = (next) => { setWho(next); if (next.group || next.tools.length) remember('who', next); };
-  const valid = who.group && !app.groups.some((g) => g.id === who.group) ? { tools: ['claude'], group: null } : who;
+  const [chose, setChose] = useState(false); // somebody who picks a missing agent here wants to set it up
+  const choose = (next) => { setChose(true); setWho(next); if (next.group || next.tools.length) remember('who', next); };
+  const valid = chose && !(who.group && !app.groups.some((g) => g.id === who.group)) ? who : usable(who);
   const team = members(valid).map((m) => ({ ...app.defaults.choices[local(m.tool)], ...m }));
   const people = app.state.members.filter((m) => !isMe(m.id));
   const start = async (text, files, { places, main }) => {
@@ -112,7 +113,7 @@ async function begin({ task: id, title, text, files, places, mode, team, relay, 
 
 /** Asks this person's agent to divide a task that is already there. */
 export function planTask(b) {
-  const tool = lastWho().tools.map(local).find((id) => !isRemote(id)) ?? app.agents?.find((a) => !a.needs)?.id ?? 'claude';
+  const tool = usable({ group: null, tools: lastWho().tools.length ? lastWho().tools : ['claude'] }).tools[0];
   begin({ task: b.id, title: b.title, text: b.goal, files: [], team: [{ tool, ...app.defaults.choices[tool] }], plan: true });
   go(`task/${b.id}`);
 }
@@ -120,7 +121,7 @@ export function planTask(b) {
 // ---- setting an agent up ---------------------------------------------------
 
 /** For agents that run on an API key. The key stays on this Mac. */
-function KeyForm({ a, onDone }) {
+export function KeyForm({ a, onDone }) {
   const [value, setValue] = useState('');
   const save = async (e) => { e.preventDefault(); if (!value.trim()) return; try { await native.setKey({ id: a.id, value }); setValue(''); onDone?.(); } catch (err) { toast(err.message); } };
   return html`<form class="paste" onSubmit=${save}><input type="password" aria-label="API key for ${a.name}" placeholder="Paste your API key" autocomplete="off" value=${value} onInput=${(e) => setValue(e.target.value)} /><button class="button primary" type="submit" disabled=${!value.trim()}><span>Save</span></button></form>
@@ -248,9 +249,10 @@ export function Conversation({ b, Requests }) {
   const stick = useRef(true);
   const [to, setTo] = useState(null);
   // Answering in a teammate's task must not start an agent of your own unless you choose one.
-  const [who, setWho] = useState(isMe(b.lead) && !b.agents.some((id) => isMe(agent(id)?.owner)) ? lastWho() : { tools: [], group: null });
-  // Teammates' agents that were asked something here, or were just added.
-  const theirs = [...new Set([...(app.remotes[b.id] ?? []), ...app.state.jobs.filter((j) => j.brief === b.id && !j.item).map((j) => j.worker)])].filter((id) => worker(id)?.ready && !isMe(id.split('/')[0]));
+  const [chose, setWho] = useState(null);
+  const who = chose ?? usable(isMe(b.lead) && !b.agents.some((id) => isMe(agent(id)?.owner)) ? lastWho() : { tools: [], group: null });
+  // Team agents that were asked something here, or were just added.
+  const theirs = [...new Set([...(app.remotes[b.id] ?? []), ...app.state.jobs.filter((j) => j.brief === b.id && !j.item).map((j) => j.worker)])].filter((id) => worker(id)?.ready && worker(id).share === 'team' && !isMe(id.split('/')[0]));
   const all = entries(b, chats);
   const active = chats.filter((c) => ['starting', 'working'].includes(c.state));
   const tail = all.at(-1);

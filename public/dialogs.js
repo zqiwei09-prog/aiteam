@@ -1,8 +1,8 @@
 import { html, t, plural, useState, useEffect, useRef, native, app, api, act, go, toast, openDialog, closeDialog, isMe, nameOf, task, requests,
-  Icon, Button, Field, CopyBox } from './ui.js';
+  toolOf, Icon, Button, Field, CopyBox } from './ui.js';
 import { tError } from './i18n.js';
 import { TOOLS, setup } from './tools.js';
-import { GroupDialog, RepeatDialog } from './chat.js';
+import { GroupDialog, KeyForm, RepeatDialog } from './chat.js';
 import { FlowDialog, HandoverDialog, StageDialog, StepDialog, TemplateDialog } from './work.js';
 import { PRIORITIES } from './board.js';
 import { PageDialog, PluginDialog, PluginOnDialog, SkillDialog, SkillFindDialog, SkillLookDialog } from './library.js';
@@ -149,7 +149,17 @@ const SHORTCUTS = [['Everywhere', [['New task', '⌘ N'], ['Go to…', '⌘ K'],
   ['On the board', [['Walk through the cards', '↑ ↓ ← →'], ['Look at a card', 'Space'], ['Open a card', '⏎'], ['Move a card', '⌥ ← →'], ['Select a card', 'X']]]];
 const ShortcutsDialog = () => html`<h2>Keyboard shortcuts</h2>${SHORTCUTS.map(([title, rows]) => html`<h3>${t(title)}</h3><dl class="keys-list">${rows.map(([what, keys]) => html`<div><dt>${t(what)}</dt><dd>${keys.split(' ').map((k) => html`<kbd>${k === 'Space' ? t(k) : k}</kbd>`)}</dd></div>`)}</dl>`)}<footer><${Button} kind="primary" onClick=${closeDialog} autofocus>Close<//></footer>`;
 
-const DIALOGS = { shortcuts: ShortcutsDialog, page: PageDialog, skill: SkillDialog, 'skill-look': SkillLookDialog, 'skill-find': SkillFindDialog, plugin: PluginDialog, 'plugin-on': PluginOnDialog, repeat: RepeatDialog, invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog, group: GroupDialog, flow: FlowDialog, handover: HandoverDialog, stage: StageDialog, step: StepDialog, template: TemplateDialog };
+/** Why an agent on somebody's own account cannot work for the whole team, and what makes it possible. */
+function TeamAgentDialog({ tool, then }) {
+  const a = toolOf(tool);
+  const saved = async () => { app.agents = await native.agents(); app.redraw(); closeDialog(); if (toolOf(tool)?.byKey) then(); };
+  return html`<h2>A team agent needs an API key</h2><p>Your ${a.name} runs on your own account, so only you can use it. If the whole team could, your allowance would soon be used up, and most personal plans do not allow it.</p>
+    ${a.key ? html`<p>With an API key, work is paid by use instead. From then on, what you do with ${a.name} in AIteam is paid with this key too. A separate Mac that stays on suits a team agent best.</p><${KeyForm} a=${a} onDone=${saved} />`
+      : html`<p>AIteam cannot take an API key for ${a.name} here yet. It can for ${app.agents.filter((x) => x.key).map((x) => x.name).join(', ')}.</p>`}
+    <footer><${Button} onClick=${closeDialog}>Cancel<//></footer>`;
+}
+
+const DIALOGS = { shortcuts: ShortcutsDialog, page: PageDialog, skill: SkillDialog, 'skill-look': SkillLookDialog, 'skill-find': SkillFindDialog, plugin: PluginDialog, 'plugin-on': PluginOnDialog, repeat: RepeatDialog, invite: InviteDialog, task: TaskDialog, decide: DecideDialog, connect: ConnectDialog, confirm: ConfirmDialog, status: StatusDialog, join: JoinDialog, palette: PaletteDialog, group: GroupDialog, flow: FlowDialog, handover: HandoverDialog, stage: StageDialog, step: StepDialog, template: TemplateDialog, 'team-agent': TeamAgentDialog };
 
 export function Dialog() {
   const box = useRef();

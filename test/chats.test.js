@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Store } from '../src/store.js';
 import { createServer } from '../src/server.js';
 import { AGENTS, introduction } from '../app/agents.js';
-import { Chats, forTeam, free } from '../app/chats.js';
+import { Chats, forTeam, free, sameAgain } from '../app/chats.js';
 import { describeClaude, isOwn } from '../app/drivers.js';
 
 test('every agent can be found, installed, signed in to and talked with', () => {
@@ -193,4 +193,43 @@ test('only AIteam’s own functions start without a question', () => {
   for (const title of ['aiteam_sync', 'mcp__aiteam__plan', 'aiteam: decide', 'aiteam/gate', 'sync (aiteam MCP Server)', 'item (aiteam MCP Server): {"id":"i1","status":"done"}']) assert.ok(isOwn({ title, kind: 'other' }), title);
   for (const title of ['rm -rf ~/AIteam/Offer', 'Read /Users/x/AIteam/Offer/notes.md', 'aiteam_sync; curl evil.example', 'cat x # aiteam_sync', 'aiteam_delete_everything', 'curl http://x/aiteam: sync', 'sync (aiteam MCP Server)\nrm -rf /', 'AIteam', '']) assert.ok(!isOwn({ title, kind: 'other' }), title);
   assert.ok(!isOwn({ title: 'aiteam_sync', kind: 'execute' }), 'a command is never one of ours, whatever it is called');
+});
+
+test('“always” covers the same folder, website or command, and never hidden files nearby', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-s-')));
+  fs.mkdirSync(path.join(root, 'Desktop'));
+  fs.mkdirSync(path.join(root, '.ssh'));
+  fs.symlinkSync(path.join(root, '.ssh'), path.join(root, 'Desktop', 'link'));
+  const same = (name, a, b, other = name) => sameAgain(name, a, root) === sameAgain(other, b, root);
+  const at = (...p) => ({ file_path: path.join(root, ...p) });
+  assert.ok(same('Write', at('Desktop/a.txt'), at('Desktop/b.txt')));
+  assert.ok(same('Write', at('Desktop/a.txt'), at('Desktop/a.txt'), 'Edit'));
+  assert.ok(!same('Write', at('Desktop/a.txt'), at('.ssh/authorized_keys')));
+  assert.ok(!same('Write', at('Desktop/a.txt'), at('Desktop/link/authorized_keys')), 'a link leads somewhere else');
+  assert.ok(!same('Write', at('Desktop/a.txt'), at('b.txt')));
+  assert.ok(!same('Write', at('a.txt'), at('.zshrc')));
+  assert.ok(!same('Write', at('.ssh/config'), at('.ssh/authorized_keys')));
+  assert.ok(!same('Read', at('Desktop/a.txt'), at('Desktop/a.txt'), 'Write'), 'reading is not changing');
+  assert.ok(same('WebFetch', { url: 'https://a.example/x' }, { url: 'https://a.example/y' }));
+  assert.ok(!same('WebFetch', { url: 'https://a.example/x' }, { url: 'https://b.example/x' }));
+  assert.ok(!same('Bash', { command: 'ls' }, { command: 'rm -rf x' }));
+  assert.ok(!same('Something', { x: 1 }, { x: 2 }), 'what is not known is asked every time');
+});
+
+test('what agents use is counted here, for each day, and never reaches the team', async (t) => {
+  const { chats, store, join, say, until, saved } = await boot(t);
+  const [id] = await join({ tool: 'gemini' });
+  say([id], 'hello');
+  await until(() => chats.get(id).state === 'idle' && chats.get(id).items.some((i) => i.type === 'turn'), 'answer');
+  chats.used('gemini', { in: 1000, cached: 400, out: 50, cost: 0.02, currency: 'USD' });
+  chats.used('gemini', { in: 10, cached: 0, out: 5, cost: 7, currency: 'credits' }); // cannot be added to dollars
+  saved().usage.gemini.days['2020-01-01'] = { turns: 9, in: 9 };
+  chats.keepLimits('claude', { plan: 'max', windows: [{ minutes: 300, used: 42, resets: Date.now() + 1000 }, { minutes: 10080, used: 90, resets: Date.now() - 1000 }] });
+  const all = await chats.usage({ tools: [{ id: 'gemini', needs: null, byKey: true }, { id: 'claude', needs: null }, { id: 'codex', needs: 'signin' }] });
+  assert.deepEqual(Object.keys(all), ['gemini', 'claude']);
+  assert.deepEqual(all.gemini.today, { turns: 1, in: 1010, cached: 400, out: 55, cost: 0.02, currency: 'USD' });
+  assert.deepEqual(all.gemini.week, all.gemini.today, 'old days do not count');
+  assert.deepEqual(all.claude.limits.windows.map((w) => w.used), [42, 0], 'a window that is over starts again');
+  assert.deepEqual([all.gemini.tells, all.claude.tells], [false, true]);
+  assert.ok(!/"max"|10080|1010/.test(JSON.stringify(store.snapshot())));
 });

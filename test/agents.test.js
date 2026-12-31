@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { AcpDriver, ClaudeDriver, CodexDriver, explain } from '../app/drivers.js';
+import { AcpDriver, ClaudeDriver, CodexDriver, claudeLimits, codexLimits, explain } from '../app/drivers.js';
+import { AGENTS } from '../app/agents.js';
 import { Runner, nextTime } from '../app/runner.js';
 import { Setup } from '../app/setup.js';
 import { Store } from '../src/store.js';
@@ -185,4 +186,77 @@ test('cards on the board: order, priority and labels', () => {
   s.moveBrief(lin.id, { id, status: 'done' });
   s.moveBrief(lin.id, { id, status: 'open' });
   assert.equal(s.briefs.get(id).status, 'open');
+});
+
+test('usage is counted once, also when an old conversation goes on', () => {
+  const heard = (d) => { const all = []; d.on('usage', (u) => all.push([u.in, u.cached, u.out, u.cost])); return all; };
+  const result = (n) => ({ type: 'result', modelUsage: { opus: { inputTokens: 100 * n, cacheReadInputTokens: 900 * n, cacheCreationInputTokens: 0, outputTokens: 20 * n, costUSD: n / 4 } }, usage: { input_tokens: 100, cache_read_input_tokens: 900, output_tokens: 20 } });
+  const claude = new ClaudeDriver({ cwd: '/w' });
+  claude.lookedAt = Date.now();
+  claude.spent = { in: 0, cached: 0, out: 0, cost: 0 };
+  let all = heard(claude);
+  claude.hear(result(1)); claude.hear(result(3));
+  assert.deepEqual(all, [[1000, 900, 20, 0.25], [2000, 1800, 40, 0.5]]);
+  // The program did not say what was used before: only the tokens of this answer are known, and no price.
+  const old = new ClaudeDriver({ cwd: '/w' });
+  old.lookedAt = Date.now();
+  all = heard(old);
+  old.hear(result(10));
+  assert.deepEqual(all, [[1000, 900, 20, 0]]);
+
+  const codex = new CodexDriver({ cwd: '/w' });
+  Object.assign(codex, { program: { settle: () => false }, thread: 't', spent: null });
+  all = heard(codex);
+  const tokens = (turnId, total, last) => codex.hear({ method: 'thread/tokenUsage/updated', params: { threadId: 't', turnId, tokenUsage: { total: { inputTokens: total, cachedInputTokens: 0, outputTokens: 0 }, last: { inputTokens: last, cachedInputTokens: 0, outputTokens: 0 } } } });
+  tokens('old', 500, 100); // repeated when the conversation is opened again
+  codex.turn = 'new';
+  tokens('new', 530, 30);
+  assert.deepEqual(all, [[30, 0, 0, 0]]);
+
+  const acp = new AcpDriver({ cwd: '/w', resume: 's' });
+  acp.program = { settle: () => false };
+  all = heard(acp);
+  const cost = (amount) => acp.hear({ method: 'session/update', params: { update: { sessionUpdate: 'usage_update', used: 1, size: 2, cost: { amount, currency: 'USD' } } } });
+  cost(4); cost(5);
+  assert.deepEqual(all, [[0, 0, 0, 1]]);
+});
+
+test('how much of a plan is used comes from the programs themselves', () => {
+  const at = '2027-01-01T10:00:00Z';
+  const week = { utilization: 18, resets_at: at };
+  assert.deepEqual(claudeLimits({ subscription_type: 'max', rate_limits: { five_hour: { utilization: 42, resets_at: at }, seven_day: week, seven_day_opus: null, model_scoped: [{ display_name: 'Fable', ...week }] } }),
+    { plan: 'max', windows: [{ minutes: 300, name: undefined, used: 42, resets: Date.parse(at) }, { minutes: 10080, name: undefined, used: 18, resets: Date.parse(at) }, { minutes: 10080, name: 'Fable', used: 18, resets: Date.parse(at) }] });
+  assert.deepEqual(claudeLimits({ rate_limits_available: false, rate_limits: null }).windows, [], 'nothing with an API key');
+  const snapshot = { limitId: 'codex', planType: 'plus', primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1800000000 }, secondary: { usedPercent: 60, windowDurationMins: 10080, resetsAt: null } };
+  assert.deepEqual(codexLimits(snapshot), { plan: 'plus', windows: [{ minutes: 300, used: 12, resets: 1800000000000 }, { minutes: 10080, used: 60, resets: null }] });
+  const d = new CodexDriver({ cwd: '/w' });
+  Object.assign(d, { program: { settle: () => false }, limits: snapshot });
+  const heard = [];
+  d.on('limits', (l) => heard.push(l.windows.map((w) => w.used)));
+  d.hear({ method: 'account/rateLimits/updated', params: { rateLimits: { limitId: null, primary: { usedPercent: 15, windowDurationMins: 300, resetsAt: 1 }, secondary: null } } });
+  d.hear({ method: 'account/rateLimits/updated', params: { rateLimits: { limitId: 'other-model', primary: { usedPercent: 99 }, secondary: null } } });
+  assert.deepEqual(heard, [[15, 60]], 'what is left out stays as it was, and limits of single models are something else');
+});
+
+test('only an agent on an API key can work for the whole team', async () => {
+  let saved = { agentAccess: { claude: 'ask', codex: 'team', gemini: 'team' } };
+  const tools = [{ id: 'claude', byKey: false }, { id: 'codex', byKey: false }, { id: 'gemini', byKey: true }];
+  const runner = new Runner({ teams: () => [], chats: new EventEmitter(), setup: Object.assign(new EventEmitter(), { list: async () => tools }), memory: { load: () => saved, save: (x) => { saved = { ...saved, ...x }; } } });
+  try {
+    assert.equal(runner.share('gemini'), 'me', 'private until it is known');
+    await runner.look();
+    assert.deepEqual(tools.map((x) => runner.share(x.id)), ['me', 'me', 'team'], 'what was shared from a personal plan before is private now');
+    const line = { team: { key: 'own' }, state: { me: 'm1', members: [{ id: 'm1' }, { id: 'm2' }], agents: [] } };
+    assert.deepEqual(['codex', 'gemini'].map((x) => runner.mayStart(line, { id: 'j1', by: 'm2', worker: `m1/${x}` })), [false, true]);
+    await assert.rejects(runner.setShare('claude', 'team'), /runs on an API key/);
+    await assert.rejects(runner.setShare('gemini', 'ask'), /Unknown choice/);
+    tools[2].byKey = false; // the key was removed
+    await runner.look();
+    assert.equal(runner.share('gemini'), 'me');
+  } finally { runner.stop(); }
+});
+
+test('Codex counts as signed in with an API key as well', () => {
+  const { signedIn } = AGENTS.find((a) => a.id === 'codex');
+  for (const [out, ready, byKey] of [['Logged in using ChatGPT', true, false], ['Logged in using an API key - sk-1***2', true, true], ['API key configured - sk-1***2\nAuthentication is checked when you send a request.', true, true], ['Not logged in', false, false]]) assert.deepEqual([signedIn.read(out), signedIn.byKey(out)], [ready, byKey], out);
 });

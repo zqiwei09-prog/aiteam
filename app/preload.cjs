@@ -12,7 +12,7 @@ const on = (name) => (listener) => { ipcRenderer.on(name, (_, value) => listener
 contextBridge.exposeInMainWorld('aiteam', {
   local,
   ...Object.fromEntries(['createTeam', 'joinTeam', 'switchTeam', 'newTeam', 'leaveTeam', 'teamName', 'badge', 'notify', 'openDemo', 'settings', 'checkForUpdate', 'installUpdate', 'openDownloads',
-    'agents', 'installAgent', 'signInAgent', 'cancelSetup', 'setupScreen', 'setupCode', 'retrySetup', 'chats', 'startWork', 'say', 'answerAsk', 'sharing', 'allowJob', 'addFiles', 'pullTask', 'previewShared', 'revealShared', 'stopChat', 'retryChat', 'leaveChat', 'groups', 'options', 'adjust', 'defaults', 'setKey', 'pickPlace', 'places', 'setPlaces', 'library', 'findSkills', 'addSkill', 'writeSkill', 'readSkill', 'setSkill', 'setPlugin', 'addDocuments', 'lookAt',
+    'agents', 'installAgent', 'signInAgent', 'cancelSetup', 'setupScreen', 'setupCode', 'retrySetup', 'chats', 'startWork', 'say', 'answerAsk', 'sharing', 'allowJob', 'addFiles', 'pullTask', 'previewShared', 'revealShared', 'stopChat', 'retryChat', 'leaveChat', 'groups', 'options', 'usage', 'adjust', 'defaults', 'setKey', 'pickPlace', 'places', 'setPlaces', 'library', 'findSkills', 'addSkill', 'writeSkill', 'readSkill', 'setSkill', 'setPlugin', 'addDocuments', 'lookAt',
     'repeats', 'setRepeat', 'dropRepeat', 'voiceLanguages', 'startVoice', 'stopVoice', 'systemDictation', 'openPrivacy', 'language',
     'pickFiles', 'pickFolder', 'usePicked', 'forgetPicked', 'files', 'previewFile', 'openFile', 'showFolder', 'openLink'].map((n) => [n, ask(n)])),
   onUpdate: on('update'), onTeams: on('teams'), onInvite: on('invite'), onGo: on('go'),

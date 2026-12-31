@@ -5,6 +5,7 @@ import { RuleError, list, text } from './rules.js';
 export const FREE_RUNS = 20; // how often agents may start agents on one task before a person has to allow more
 export const MAX_ROUNDS = 3; // how often a check may send work back before a person looks at it
 const MAX_JOB_DEPTH = 3;
+// An agent works for its owner, or for the whole team. Up to 0.6.2 there was also 'ask': for others after a question.
 export const SHARE = ['me', 'ask', 'team'];
 const STEP_KINDS = ['work', 'check'];
 const TOOL_ID = /^[a-z0-9-]{1,30}$/;
@@ -31,7 +32,7 @@ export const Work = (Base) => class extends Base {
   setTools(member, { tools }) {
     const next = list(tools, 'tools', 20).map((t) => {
       if (!TOOL_ID.test(t?.id ?? '')) throw new RuleError('Unknown agent.');
-      return { id: t.id, name: text(t.name, 'name', { max: 40 }), product: text(t.product, 'product', { max: 40 }), ready: Boolean(t.ready), share: SHARE.includes(t.share) ? t.share : 'ask' };
+      return { id: t.id, name: text(t.name, 'name', { max: 40 }), product: text(t.product, 'product', { max: 40 }), ready: Boolean(t.ready), share: SHARE.includes(t.share) ? t.share : 'me' };
     });
     if (JSON.stringify(next) !== JSON.stringify(this.members.get(member).tools ?? [])) this.commit('member.tools', member, { tools: next });
   }
@@ -47,13 +48,21 @@ export const Work = (Base) => class extends Base {
   /** The person behind a member, an agent or a pooled agent. */
   personOf(id) { return this.members.has(id) ? id : this.agents.get(id)?.owner ?? (String(id).includes('/') ? id.split('/')[0] : null); }
 
+  /** Somebody's own agent uses up that person's plan, so others give work to the person, who decides which agent does it. */
+  mayUse(w, by) { return w.share !== 'me' || this.personOf(by) === w.member; }
+  usable(id, by) {
+    const w = this.worker(id);
+    if (w && !this.mayUse(w, by)) { const who = this.nameOf(w.member); throw new RuleError(`${w.name} is only for ${who}. Give this to ${who} instead.`, 403); }
+    return id;
+  }
+
   /** Finds whoever an agent means: by id or by name, person or agent. */
-  someone(name) {
+  someone(name, by) {
     if (!name || /^(anyone|nobody)$/i.test(name)) return null;
     const same = (x) => x.id === name || x.name.toLowerCase() === String(name).toLowerCase();
     const found = this.workers().find((w) => same(w) && w.ready) ?? [...this.members.values()].find((m) => !m.removed && same(m)) ?? [...this.agents.values()].find((a) => !a.revoked && same(a));
     if (!found) throw new RuleError(`Nobody here is called "${name}". Use a name from the team tool.`, 404);
-    return this.pooled(found.id);
+    return this.usable(this.pooled(found.id), by);
   }
   /** An agent that is already on a task belongs to a tool in the pool, which can be started again. */
   pooled(id) {
@@ -61,10 +70,11 @@ export const Work = (Base) => class extends Base {
     return this.workers().find((w) => a && w.member === a.owner && w.product === a.client)?.id ?? id;
   }
 
-  describeTeam() {
+  /** Who can be given work by this person or their agents. */
+  describeTeam(by) {
     return {
       people: [...this.members.values()].filter((m) => !m.removed).map((m) => ({ name: m.name, working_on: m.status || undefined })),
-      agents: this.workers().filter((w) => w.ready && w.share !== 'me').map((w) => ({ name: w.name, program: w.product, starts: w.share === 'team' ? 'right away' : `for ${first(this.nameOf(w.member))} right away, for others after ${first(this.nameOf(w.member))} agrees` })),
+      agents: this.workers().filter((w) => w.ready && this.mayUse(w, by)).map((w) => ({ name: w.name, program: w.product, starts: w.share === 'team' || w.member === this.personOf(by) ? 'right away' : `for ${first(this.nameOf(w.member))} right away, for others after ${first(this.nameOf(w.member))} agrees` })),
     };
   }
 
@@ -76,7 +86,7 @@ export const Work = (Base) => class extends Base {
     const w = this.worker(worker);
     if (!w) throw new RuleError('This agent is not available any more.', 404);
     if (!w.ready) throw new RuleError(`${w.name} is not set up yet.`, 409);
-    if (w.share === 'me' && this.personOf(by) !== w.member) throw new RuleError(`${w.name} is only for ${this.nameOf(w.member)}.`, 403);
+    this.usable(w.id, by);
     const auto = !this.isHuman(by) || item !== null;
     const depth = this.isHuman(by) ? 1 : 1 + Math.max(0, ...[...this.jobs.values()].filter((j) => j.agent === by && j.status === 'running').map((j) => j.depth));
     if (depth > MAX_JOB_DEPTH) throw new RuleError('This has been passed on too many times. Do it yourself, or ask a person.', 409);
@@ -147,7 +157,8 @@ export const Work = (Base) => class extends Base {
       const kind = STEP_KINDS.includes(s.kind) ? s.kind : 'work';
       if (kind === 'check' && !after.length) throw new RuleError(`Step ${n + 1} is a check, so it has to come after the step it checks.`);
       const who = s.who ?? s.owner;
-      return { id: old.some((i) => i.id === s.id) ? s.id : null, text: text(s.title ?? s.text, `title of step ${n + 1}`, { max: 200 }), how: text(s.how, `how of step ${n + 1}`, { max: 2000, required: false }), kind, after, owner: human ? this.assignee(who) : this.someone(who) };
+      const same = human && old.find((i) => i.id === s.id && i.owner === who); // a step may stay with somebody's own agent
+      return { id: old.some((i) => i.id === s.id) ? s.id : null, text: text(s.title ?? s.text, `title of step ${n + 1}`, { max: 200 }), how: text(s.how, `how of step ${n + 1}`, { max: 2000, required: false }), kind, after, owner: same ? who : human ? this.assignee(who, by) : this.someone(who, by) };
     });
     const asker = this.personOf(by);
     const keep = new Set(rows.map((r) => r.id));
@@ -234,13 +245,20 @@ export const Work = (Base) => class extends Base {
       return;
     }
     if (verdict === 'redo') {
+      const target = i.after.findLast((x) => this.items.has(x));
+      if (!target) {
+        const why = 'The step before this check was removed, so there is nothing to send back.';
+        if (!auto) throw new RuleError(why, 409);
+        this.commit('item.changed', by, { id, brief: b.id, result: words });
+        this.block(id, why);
+        return;
+      }
       const rounds = (i.rounds ?? 0) + 1;
       if (rounds >= MAX_ROUNDS && auto) {
         this.commit('item.changed', by, { id, brief: b.id, result: words, rounds });
         this.block(id, `Sent back ${rounds} times without agreement. Decide yourself, or change the instructions.`);
         return;
       }
-      const target = i.after.at(-1);
       this.commit('item.changed', by, { id: target, brief: b.id, status: 'todo', feedback: words || 'Please improve this.', redo: true });
       for (const d of this.dependants(target)) if (d !== id && ['done', 'blocked'].includes(this.items.get(d).status)) this.commit('item.changed', by, { id: d, brief: b.id, status: 'todo' });
       this.commit('item.changed', by, { id, brief: b.id, status: 'todo', result: words, rounds });
@@ -254,7 +272,10 @@ export const Work = (Base) => class extends Base {
   retryStep(member, { id, owner }) {
     const i = this.find(this.items, id, 'step');
     if (i.status === 'done') throw new RuleError('This step is already done.', 409);
-    this.commit('item.changed', member, { id, brief: this.brief(i.brief).id, status: 'todo', problem: null, rounds: 0, asker: member, ...(owner !== undefined && { owner: this.assignee(owner) }) });
+    if ([...this.jobs.values()].some((j) => j.item === id && ['asked', 'running'].includes(j.status))) throw new RuleError('This step has already been given out. Stop it first.', 409);
+    const next = owner === undefined ? i.owner : this.assignee(owner, member);
+    this.usable(next, member);
+    this.commit('item.changed', member, { id, brief: this.brief(i.brief).id, status: 'todo', problem: null, rounds: 0, asker: member, owner: next });
     const b = this.briefs.get(i.brief);
     if (b.flow === 'paused') this.runFlow(member, { id: b.id, on: true }); else this.advance(i.brief);
   }

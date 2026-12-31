@@ -2,6 +2,7 @@
 // folders, what it may do, which agent and model, a skill, and the voice instead of the keyboard.
 import { html, t, useState, useEffect, useRef, native, app, toast, openDialog, isMe, nameOf, startable, toolOf, outputsOf, Icon, Avatar, IconButton, Menu, MenuGroup, MenuItem, Popover } from './ui.js';
 import { getLanguage } from './i18n.js';
+import { UsageLine } from './usage.js';
 
 const drafts = new Map(); // what was typed stays while the person looks at something else, and after a restart
 const DRAFTS = 'aiteam-drafts';
@@ -46,21 +47,35 @@ const Row = ({ id, name, hint, on, many, onClick }) => html`<button type="button
 export const modelName = (id = '') => { const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id); return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : id; };
 const chosenModel = (tool) => { const c = app.defaults.choices[tool]; return app.options[tool]?.models?.find((m) => m.id === c?.model)?.name; };
 
-/** For a new task: one agent, or a group of them. `value` is { tools, group }. */
+/** Agents of others that work for everyone on the team. */
+const teamAgents = () => startable().filter((w) => !isMe(w.member));
+/** The agent to begin with: what the person chose if it is ready, otherwise their own first one, then a team agent. */
+export function usable(who) {
+  if (who.group ? app.groups.some((g) => g.id === who.group) : !who.tools.length) return who;
+  if (native && !app.agents) return who.group ? { group: null, tools: ['claude'] } : who; // still looking
+  const one = who.tools?.map(local)[0];
+  const fits = one && (isRemote(one) ? teamAgents().some((w) => w.id === one) : native && toolOf(one) && !toolOf(one).needs);
+  const next = fits ? one : (native && app.agents.find((a) => !a.needs)?.id) || teamAgents()[0]?.id || (native ? (one && !isRemote(one) ? one : 'claude') : null);
+  return { group: null, tools: next ? [next] : [] };
+}
+
+/** For a new task: one of the person's own agents, a team agent, or a group. `value` is { tools, group }. */
 export function AgentMenu({ value, onChange }) {
   const group = app.groups.find((g) => g.id === value.group);
   const one = value.tools[0];
   const mine = app.agents ?? [];
   const [all, setAll] = useState(false);
-  const ready = mine.filter((a) => a.needs !== 'install' || a.id === one || a.id === 'claude' || a.id === 'deepseek');
-  const theirs = startable().filter((w) => !isMe(w.member));
+  const here = mine.filter((a) => a.needs !== 'install'), missing = mine.filter((a) => a.needs === 'install');
+  const row = (a) => html`<${Row} key=${a.id} id=${`${app.state.me}/${a.id}`} name=${a.name} hint=${a.needs === 'install' ? t('Not on this Mac') : a.needs ? t('Set up') : ''} on=${!group && one === a.id} onClick=${() => onChange({ group: null, tools: [a.id] })} />`;
+  const theirs = teamAgents();
   const name = group?.name ?? (one ? agentName(one) : t('Nobody'));
   const model = one && !group && chosenModel(local(one));
   return html`<${Popover} up align="right" label=${t`${name}: who does it`} trigger=${html`<span class="agent-now">${name}${model && html`<small>${model}</small>`}</span><${Icon} name="chevron-down" size=${13} />`}>${(close) => html`
     ${native && !app.agents ? html`<p class="soft small">Looking for agents…</p>` : html`
-      <div role="menu" aria-label="Your agents">${(all ? mine : ready).map((a) => html`<${Row} key=${a.id} id=${`${app.state.me}/${a.id}`} name=${a.name} hint=${a.needs ? t('Set up') : ''} on=${!group && one === a.id} onClick=${() => onChange({ group: null, tools: [a.id] })} />`)}
-        ${mine.length > ready.length && !all && html`<button type="button" role="menuitem" class="menu-item quiet" onClick=${() => setAll(true)}><${Icon} name="ellipsis" /><span>${t`${mine.length - ready.length} more`}</span></button>`}</div>
-      ${theirs.length > 0 && html`<hr /><div role="menu" aria-label="Agents of teammates"><${MenuGroup} title=${t('From the team')}>${theirs.map((w) => html`<${Row} key=${w.id} id=${w.id} name=${w.name} hint=${w.share === 'team' ? '' : t('Asks first')} on=${!group && one === w.id} onClick=${() => { onChange({ group: null, tools: [w.id] }); }} />`)}<//></div>`}
+      <div role="menu" aria-label="Your agents">${here.map(row)}${(all || (!here.length && !theirs.length) ? missing : missing.filter((a) => a.id === one)).map(row)}
+        ${missing.length > 0 && (here.length > 0 || theirs.length > 0) && !all && html`<button type="button" role="menuitem" class="menu-item quiet" onClick=${() => setAll(true)}><${Icon} name="plus" /><span>Add another agent to this Mac…</span></button>`}</div>
+      ${native && one && !group && !isRemote(local(one)) && html`<${UsageLine} key=${one} tool=${local(one)} />`}
+      ${theirs.length > 0 && html`<hr /><div role="menu" aria-label="Team agents"><${MenuGroup} title=${t('Team agents')}>${theirs.map((w) => html`<${Row} key=${w.id} id=${w.id} name=${w.name} on=${!group && one === w.id} onClick=${() => { onChange({ group: null, tools: [w.id] }); }} />`)}<//></div>`}
       ${native && html`<hr /><div role="menu" aria-label="Several together"><${MenuGroup} title=${t('Several together')}>${app.groups.map((g) => html`<${Row} key=${g.id} id=${`${app.state.me}/g`} name=${g.name} hint=${g.members.map((m) => agentName(m.tool)).join(', ')} on=${value.group === g.id} onClick=${() => { onChange({ group: g.id, tools: [] }); close(); }} />`)}
         <button type="button" role="menuitem" class="menu-item quiet" onClick=${() => { close(); openDialog('group'); }}><${Icon} name="plus" /><span>New group…</span></button><//></div>`}
       ${app.state.members.length > 1 && html`<hr /><div role="menu" aria-label="Without an agent"><${Row} id=${app.state.me} name=${t('Nobody, just my team')} on=${!group && !one} onClick=${() => { onChange({ group: null, tools: [] }); close(); }} /></div>`}
@@ -72,11 +87,11 @@ export function RecipientMenu({ b, chats, theirs, chosen, onChange, onAdd }) {
   const all = [...chats.map((c) => [c.id, c.agent, agentName(c.tool), c]), ...theirs.map((id) => [id, id, nameOf(id)])];
   const names = all.filter(([id]) => chosen.includes(id)).map(([, , name]) => name);
   const only = chosen.length === 1 && chats.find((c) => c.id === chosen[0]);
-  const others = [...(app.agents ?? []).map((a) => [a.id, `${app.state.me}/${a.id}`, a.name, a.needs ? t('Set up') : '']), ...startable().filter((w) => !isMe(w.member) && !theirs.includes(w.id)).map((w) => [w.id, w.id, w.name, w.share === 'team' ? '' : t('Asks first')])];
+  const others = [...(app.agents ?? []).filter((a) => a.needs !== 'install').map((a) => [a.id, `${app.state.me}/${a.id}`, a.name, a.needs ? t('Set up') : '']), ...teamAgents().filter((w) => !theirs.includes(w.id)).map((w) => [w.id, w.id, w.name, t('Team agent')])];
   const label = names.length ? names.join(', ') : t('Only my team');
   return html`<${Popover} up align="right" label=${t`${label}: who gets this`} trigger=${html`<span class="agent-now">${label}${only?.answers && html`<small>${modelName(only.answers)}</small>`}</span><${Icon} name="chevron-down" size=${13} />`}>${(close) => html`
     <div role="menu" aria-label="Who gets this message"><${MenuGroup} title=${t('Who gets this message')}>${all.map(([id, who, name]) => html`<${Row} many key=${id} id=${who} name=${name} on=${chosen.includes(id)} onClick=${() => onChange(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id])} />`)}<//></div>
-    ${only && html`<hr /><${ModelChoice} key=${only.id} tool=${only.tool} model=${only.model} effort=${only.effort} onChange=${(c) => native.adjust({ chat: only.id, ...c }).catch((err) => toast(err.message))} />`}
+    ${only && html`<hr /><${ModelChoice} key=${only.id} tool=${only.tool} model=${only.model} effort=${only.effort} onChange=${(c) => native.adjust({ chat: only.id, ...c }).catch((err) => toast(err.message))} /><${UsageLine} key=${`u${only.id}`} tool=${only.tool} />`}
     ${others.length > 0 && b.status !== 'done' && html`<hr /><div role="menu" aria-label="Add to this conversation"><${MenuGroup} title=${t('Add to this conversation')}>${others.map(([id, who, name, hint]) => html`<${Row} key=${id} id=${who} name=${name} hint=${hint} onClick=${() => { close(); onAdd(id); }} />`)}<//></div>`}`}<//>`;
 }
 

@@ -62,7 +62,7 @@ export function runDemo(store, url, { pace = 2600, language = 'en' } = {}) {
   const codex = store.addAgent(maya.id, { name: 'Codex', client: 'Codex' });
   const claude = store.addAgent(jun.id, { name: 'Claude', client: 'Claude Code' });
   store.nameTeam(you.id, { name: t.team });
-  const tool = (id, name, product, share = 'ask') => ({ id, name, product, ready: true, share });
+  const tool = (id, name, product, share = 'me') => ({ id, name, product, ready: true, share });
   store.setTools(you.id, { tools: [tool('kimi', 'Kimi', 'Kimi CLI'), tool('claude', 'Claude', 'Claude Code')] });
   store.setTools(maya.id, { tools: [tool('codex', 'Codex', 'Codex', 'team')] });
   store.setTools(jun.id, { tools: [tool('claude', 'Claude', 'Claude Code')] });

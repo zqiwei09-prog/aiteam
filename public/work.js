@@ -1,5 +1,5 @@
 // How work moves: a task's workflow, the record of how it was done, handing over, and the pool of agents.
-import { html, t, plural, useState, useEffect, useRef, native, app, act, api, getToken, go, toast, openDialog, closeDialog, isAgent, isMe, nameOf, You, you, member, agent, task, startable, outputsOf, stepsOf,
+import { html, t, plural, useState, useEffect, useRef, native, app, act, api, getToken, go, toast, openDialog, closeDialog, isAgent, isMe, nameOf, You, you, member, agent, task, toolOf, startable, outputsOf, stepsOf,
   ago, Icon, Avatar, Button, IconButton, Field, Menu, MenuItem, Empty } from './ui.js';
 import { tError } from './i18n.js';
 import { modelName } from './composer.js';
@@ -95,10 +95,14 @@ export function StepActions({ b, i, mine, note = '' }) {
     return undefined;
   };
   const stuck = i.status === 'blocked';
+  const own = startable().filter((w) => isMe(w.member));
+  const pass = (w) => act('step-retry', { id, owner: w.id }); // it starts on this person's own computer
   if (!stuck && !(mine && i.ready !== false && b.flow === 'running')) return null;
   return html`<div class="step-actions">
     ${i.kind === 'check' ? html`<${Button} kind="small primary" onClick=${() => finish('pass')}>Passes<//><${Button} kind="small" onClick=${() => finish('redo')}>Send back<//>`
       : html`${mine && html`<${Button} kind="small primary" onClick=${() => (note ? finish() : openDialog('step', { id }))}>Finish<//>`}`}
+    ${!stuck && (own.length === 1 ? html`<${Button} kind="small" icon="sparkles" onClick=${() => pass(own[0])}>Let my ${nameOf(own[0].id)} do it<//>`
+      : own.length > 1 && html`<${Menu} label="Use my agent" trigger=${html`<span>Use my agent</span><${Icon} name="chevron-down" size=${13} />`}>${own.map((w) => html`<${MenuItem} key=${w.id} onClick=${() => pass(w)}><${Avatar} id=${w.id} size=${20} presence=${false} />${nameOf(w.id)}<//>`)}<//>`)}
     ${stuck && html`<${Button} kind="small ${i.kind === 'check' || mine ? '' : 'primary'}" icon="rotate-ccw" onClick=${() => act('step-retry', { id })}>Try again<//>
       <${Menu} label="Give to… someone else" trigger=${html`<span>Give to…</span><${Icon} name="chevron-down" size=${13} />`}>${[...app.state.members.map((m) => m.id), ...startable().map((w) => w.id)].map((to) => html`<${MenuItem} key=${to} onClick=${() => act('step-retry', { id, owner: to })}><${Avatar} id=${to} size=${20} presence=${false} />${You(to)}<//>`)}<//>`}</div>`;
 }
@@ -161,7 +165,7 @@ export function FlowDialog({ brief, start }) {
     closeDialog();
     return go(`task/${brief}/flow`);
   };
-  const whoList = html`<option value="">Nobody yet</option><optgroup label="People">${app.state.members.map((m) => html`<option value=${m.id}>${You(m.id)}</option>`)}</optgroup><optgroup label="Agents">${startable().map((w) => html`<option value=${w.id}>${nameOf(w.id)}${!isMe(w.member) && w.share !== 'team' ? ` (${t('asks first')})` : ''}</option>`)}</optgroup>`;
+  const whoList = html`<option value="">Nobody yet</option><optgroup label="People">${app.state.members.map((m) => html`<option value=${m.id}>${You(m.id)}</option>`)}</optgroup><optgroup label="Agents">${startable().map((w) => html`<option value=${w.id}>${nameOf(w.id)}</option>`)}</optgroup>`;
   return html`<h2>Workflow for “${b.title}”</h2><form onSubmit=${(e) => { e.preventDefault(); save(b.flow !== 'running'); }}><ol class="flow-rows">${rows.map((r, n) => html`<li key=${r.id ?? n} class=${r.fixed ? 'fixed' : ''}><b class="num">${n + 1}</b><div>
         <div class="flow-line"><input aria-label=${t`Step ${n + 1}`} placeholder="What does this step produce?" maxlength="200" disabled=${r.fixed} value=${r.text} onInput=${(e) => change(n, { text: e.target.value })} />
           <select aria-label=${t`Who does step ${n + 1}`} disabled=${r.fixed} value=${r.owner ?? ''} onChange=${(e) => change(n, { owner: e.target.value || null })}>${r.owner && !member(r.owner) && !startable().some((w) => w.id === r.owner) && html`<option value=${r.owner}>${nameOf(r.owner)}</option>`}${whoList}</select>
@@ -247,21 +251,20 @@ export function StageDialog({ brief }) {
 
 // ---- the pool --------------------------------------------------------------
 
-export const SHARES = { me: 'Only for me', ask: 'Team asks me each time', team: 'Open to the team' };
+export const SHARES = { me: 'Only for me', team: 'Team agent' };
 
-/** Opening an agent to the team has a catch most people do not know, so it is said before it happens. */
+/** An agent works for its owner. It can work for the whole team only if it is paid by use, not from one person's plan. */
 export function ShareMenu({ tool, value, onChange }) {
-  const set = (mode) => {
-    if (mode !== 'team') return onChange(mode);
-    return openDialog('confirm', { title: t`Let everyone start your ${nameOf(tool)}?`, action: t('Yes, it is covered'), calm: true, run: () => onChange('team'),
-      text: t('Personal plans such as Claude Pro, Claude Max or ChatGPT Plus do not allow other people to use your account. Choose this only if this agent runs on an API key or a company plan that covers your team. It works on your Mac, and you still answer its permission questions.') });
-  };
-  return html`<select aria-label=${t`Who may use ${nameOf(tool)}`} value=${value} onChange=${(e) => { const v = e.target.value; e.target.value = value; set(v); }}>${Object.entries(SHARES).map(([k, v]) => html`<option value=${k} selected=${k === value}>${t(v)}</option>`)}</select>`;
+  const a = toolOf(tool.split('/').at(-1));
+  const agree = () => openDialog('confirm', { title: t`Let the whole team give work to ${a.name}?`, action: t('Make it a team agent'), calm: true, run: () => onChange('team'),
+    text: t('Everyone on the team can then start it without asking you. The work is paid with the API key on this Mac, so set a spending limit with its maker first. It works while this Mac is on, and you still answer its permission questions.') });
+  const set = (mode) => (mode !== 'team' ? onChange(mode) : a?.byKey ? agree() : openDialog('team-agent', { tool: a.id, then: agree }));
+  return html`<select aria-label=${t`Who may use ${nameOf(tool)}`} value=${value === 'team' ? 'team' : 'me'} onChange=${(e) => { const v = e.target.value; e.target.value = value === 'team' ? 'team' : 'me'; set(v); }}>${Object.entries(SHARES).map(([k, v]) => html`<option value=${k} selected=${(k === 'team') === (value === 'team')}>${t(v)}</option>`)}</select>`;
 }
 
 export function Pool() {
   const s = app.state;
-  const list = s.workers.filter((w) => w.ready && (isMe(w.member) || w.share !== 'me'));
+  const list = startable();
   if (!list.length) return null;
   const busy = (w) => s.runs.find((r) => r.status === 'running' && agent(r.by)?.owner === w.member && r.product === w.product);
   return html`<section><h2>Agents this team can use <small>${plural(list.length, '{0} ready', '{0} ready')}</small></h2><ul class="pool">${list.sort((a, b) => isMe(b.member) - isMe(a.member) || a.name.localeCompare(b.name)).map((w) => {
@@ -269,7 +272,7 @@ export function Pool() {
     const here = member(w.member)?.presence !== 'offline';
     return html`<li key=${w.id}><${Avatar} id=${w.id} size=${30} presence=${false} /><div><b>${nameOf(w.id)}</b><small>${w.product}, ${isMe(w.member) ? t('on this Mac') : t`on ${nameOf(w.member)}’s computer`}</small></div>
       <span class="pool-state ${run ? 'working' : ''}">${run ? t`Working on ${task(run.brief)?.title}` : !here ? t`${nameOf(w.member)} is offline` : t('Free')}</span>
-      ${isMe(w.member) && native && !s.info.demo ? html`<${ShareMenu} tool=${w.id} value=${w.share} onChange=${(mode) => native.sharing({ tool: w.tool, mode })} />` : html`<small class="pool-share">${isMe(w.member) ? t(SHARES[w.share]) : w.share === 'team' ? t('Starts right away') : t`Starts when ${nameOf(w.member)} agrees`}</small>`}
+      ${isMe(w.member) && native && !s.info.demo ? html`<${ShareMenu} tool=${w.id} value=${w.share} onChange=${(mode) => native.sharing({ tool: w.tool, mode })} />` : html`<small class="pool-share">${t(SHARES[w.share] ?? SHARES.me)}</small>`}
       <${Button} kind="small" onClick=${() => { app.pickNext = w.id; go('new'); }}>Give work<//></li>`;
   })}</ul></section>`;
 }

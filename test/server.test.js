@@ -123,3 +123,19 @@ test('windows get the whole view once and then only what changed; older windows 
   const strip = ({ now: _, ...x }) => x;
   assert.deepEqual(strip({ ...whole, ...change }), strip(again), 'together they are the same');
 });
+
+test('waiting for something that is not there, or goes away, is answered and never stops the server', async (t) => {
+  const { store, human, agent, call } = await boot(t);
+  const wait = (id) => call('/api/agent/wait', agent.token, { id, seconds: 5 });
+  assert.equal((await wait('i1')).status, 404);
+  assert.equal((await wait('nonsense')).status, 404);
+  const { id } = store.ask(agent.id, { to: 'human', question: 'Which one?' });
+  const waiting = wait(id);
+  await new Promise((r) => setTimeout(r, 100));
+  const kept = store.questions.get(id);
+  store.questions.delete(id);
+  store.comment(human.id, { brief: 'b1', text: 'hello' }); // any change makes the waiting call look again
+  assert.equal((await waiting).status, 404);
+  store.questions.set(id, kept);
+  assert.equal((await call('/api/agent/sync', agent.token, {})).status, 200);
+});
