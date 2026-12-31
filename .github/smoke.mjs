@@ -82,7 +82,7 @@ try {
   await one.shot('4-scan');
 
   if (process.platform !== 'darwin') {
-    await one.run('location.hash = "new"');
+    await one.run('localStorage.setItem("aiteam-voice", "zh-CN"); location.hash = "new"'); // the recording is in Chinese
     await until('the microphone button', () => one.run('return Boolean(document.querySelector(".writer-bar > .icon-button"))'));
     await one.run('document.querySelector(".writer-bar > .icon-button").click()');
     await until('the offer to download', async () => /MB/.test(await one.run('return document.querySelector(".trouble")?.innerText ?? ""')));

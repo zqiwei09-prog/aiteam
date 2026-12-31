@@ -12,8 +12,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const SCANS = 40; // recognising takes a second or two for each page
 const FEW = 12; // a page number or a stamp is not the text of a page
 const CJK = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}，。、；：？！（）“”]';
-/** Windows puts a space between Chinese characters. */
-const tight = (s) => s.replace(new RegExp(`(?<=${CJK}) (?=${CJK})`, 'gu'), '');
+/** Windows puts a space between Chinese characters, and takes numbers such as 12,500.00 apart. */
+export const tight = (s) => s.replace(new RegExp(`(?<=${CJK}) (?=${CJK})`, 'gu'), '')
+  .replace(/(?<![\d.,，])\d{1,3}(?: ?[,，] ?\d{3})+(?!\d)(?: ?[.．] ?\d{1,2}(?!\d))?/g, (n) => (/\s/.test(n) ? n.replace(/，/g, ',').replace(/．/g, '.').replace(/ /g, '') : n));
 
 async function scan(at, pages, reader) {
   if (WINDOWS) {

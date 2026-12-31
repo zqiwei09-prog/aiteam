@@ -9,6 +9,7 @@ import path from 'node:path';
 import { LocalVoice, MODEL, SOURCES } from '../app/voice-local.js';
 import { lines } from '../app/pdf-worker.js';
 import { textOf } from '../app/extract.js';
+import { tight } from '../app/pdf.js';
 
 const temp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aiteam-v-')));
 
@@ -52,6 +53,12 @@ test('a page of a PDF becomes lines and paragraphs', () => {
   const at = (str, x, y, width = 40) => ({ str, transform: [12, 0, 0, 12, x, y], width, height: 12 });
   assert.equal(lines([at('Hello', 10, 700), at('world', 54, 700), at('again', 10, 685), at('第二', 10, 640, 24), at('段', 34, 640, 12)]), 'Hello world\nagain\n\n第二段');
   assert.equal(lines([{ type: 'beginMarkedContent' }]), '');
+});
+
+test('the spaces that Windows puts into a scan are taken out', () => {
+  assert.equal(tight('医 院 采 购 合 同 12 ， 500 元'), '医院采购合同 12,500 元');
+  assert.equal(tight('合计 1 , 234 , 567 . 80 元，共 3 项'), '合计 1,234,567.80 元，共 3 项');
+  assert.equal(tight('第 3，500 人；2026 ， 500 人；1, 2, 3'), '第 3，500 人；2026 ， 500 人；1, 2, 3');
 });
 
 test('the text of a Chinese PDF is read on every system', { skip: !fs.existsSync('node_modules/pdfjs-dist') }, async () => {
