@@ -377,13 +377,14 @@ export class Chats extends EventEmitter {
     const Driver = driverFor(tool);
     const extra = await this.library?.forAgent(this.teamOf(c.team) ?? { key: c.team }) ?? { skills: [], plugins: [], places: [] };
     const own = this.sources(c.task, c.team);
-    const driver = new Driver({ bin, args: Array.isArray(tool.talk) ? tool.talk : [], cwd, env, version: this.version, resume: c.session, mode: c.mode, model: c.model, effort: c.effort, places: [...own, ...extra.places], plugins: extra.plugins, mcp: { url: `${url}/mcp`, token: c.token },
+    const driver = new Driver({ bin, args: Array.isArray(tool.talk) ? tool.talk : [], cwd, env, version: this.version, resume: c.session, mode: c.mode, model: c.model, effort: c.effort, avoid: this.avoid(c.tool), places: [...own, ...extra.places], plugins: extra.plugins, mcp: { url: `${url}/mcp`, token: c.token },
       introduction: introduction({ me: c.name, owner: c.owner, team, brief: c.task, others, role: c.role, places: own, skills: extra.skills, mode: c.mode }), config: await this.config(c, `${url}/mcp`, extra.plugins) });
     c.driver = driver;
     const now = (handler) => (event) => { if (c.driver === driver) handler(event); };
     driver.on('session', now(({ id }) => { c.session = id; this.remember(); }));
     driver.on('model', now(({ name }) => { c.answers = name; this.report(c); this.changed(c); }));
     driver.on('options', (o) => this.keepOptions(c.tool, o));
+    driver.on('refused', ({ model }) => { const all = this.memory.load().refused; this.memory.save({ refused: { ...all, [c.tool]: { ...all?.[c.tool], [model]: Date.now() } } }); });
     driver.on('text', now((e) => this.text(c, e)));
     driver.on('step', now((e) => this.step(c, e)));
     driver.on('ask', now((e) => { c.items.push({ id: e.id, type: 'ask', at: Date.now(), kind: e.kind, title: e.title, detail: e.detail?.slice(0, 4000), always: e.always }); this.set(c, 'asking'); }));
@@ -563,6 +564,8 @@ export class Chats extends EventEmitter {
 
   // ---- what a tool offers ---------------------------------------------------
 
+  /** Models the person's account could not use today. They are tried again tomorrow, because makers open them step by step. */
+  avoid(tool) { return Object.entries(this.memory.load().refused?.[tool] ?? {}).filter(([, at]) => Date.now() - at < 86_400_000).map(([model]) => model); }
   keepOptions(tool, o) { if (o.models?.length) this.memory.save({ toolOptions: { ...this.memory.load().toolOptions, [tool]: { ...o, at: Date.now() } } }); }
   /** Models and levels of effort, as the program itself lists them. Remembered for a day. */
   async options(id) {

@@ -186,8 +186,8 @@ const STEP_ICONS = { read: 'book-open', edit: 'square-pen', search: 'search', ru
 function Steps({ list, live }) {
   const now = list.findLast((s) => s.status === 'working');
   const failed = list.filter((s) => s.status === 'failed').length;
-  return html`<details class="steps-done"><summary>${live && now ? html`<i class="spin" /><span>${now.title}</span>` : html`<${Icon} name="check" size=${14} /><span>${list.length === 1 ? list[0].title : failed > 0 ? t`${list.length} steps, ${failed} did not work` : t`${list.length} steps`}</span>`}</summary>
-    <ol>${list.map((s) => html`<li key=${s.id} class=${s.status}><${Icon} name=${STEP_ICONS[s.kind] ?? 'circle-dot'} size=${14} /><div>${s.title}${s.status === 'failed' && html` <small>did not work</small>`}${s.detail && html`<details><summary>Details</summary><pre>${s.detail}</pre></details>`}</div></li>`)}</ol></details>`;
+  return html`<details class="steps-done"><summary>${live && now ? html`<i class="spin" /><span>${now.title}</span>` : html`<${Icon} name="check" size=${14} /><span>${list.length === 1 ? tError(list[0].title) : failed > 0 ? t`${list.length} steps, ${failed} did not work` : t`${list.length} steps`}</span>`}</summary>
+    <ol>${list.map((s) => html`<li key=${s.id} class=${s.status}><${Icon} name=${STEP_ICONS[s.kind] ?? 'circle-dot'} size=${14} /><div>${tError(s.title)}${s.status === 'failed' && html` <small>did not work</small>`}${s.detail && html`<details><summary>Details</summary><pre>${s.detail}</pre></details>`}</div></li>`)}</ol></details>`;
 }
 
 export function AskCard({ chat, item }) {

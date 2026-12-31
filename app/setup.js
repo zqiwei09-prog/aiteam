@@ -3,15 +3,26 @@
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { proxyFromEnv } from '../src/proxy.js';
 import { AGENTS, agentTool } from './agents.js';
 
 const run = promisify(execFile);
 const SCREEN = 400_000;
 const shell = () => (/\/(zsh|bash)$/.test(process.env.SHELL ?? '') ? process.env.SHELL : '/bin/zsh');
 const plain = (s) => s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\x1b[[(][0-9;?<>=]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
+
+const PROXY = /^(https?|all)_proxy$/i;
+/** Is somebody there? Only asked about proxies on this Mac, which are gone when their app is closed or changed its port. */
+const answers = (proxy) => new Promise((resolve) => {
+  if (!proxy || !/^(localhost|127\.\d+\.\d+\.\d+|::1)$/.test(proxy.host)) { resolve(Boolean(proxy)); return; }
+  const s = net.connect(proxy.port, proxy.host);
+  const done = (is) => { s.destroy(); resolve(is); };
+  s.setTimeout(1000, () => done(false)).once('connect', () => done(true)).once('error', () => done(false));
+});
 
 export class Setup extends EventEmitter {
   /** `keys` holds API keys people entered here, by agent: { get(id), set(id, value) }. */
@@ -27,7 +38,13 @@ export class Setup extends EventEmitter {
       const pairs = out.slice(out.indexOf(mark) + mark.length).split('\0').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]);
       this.shellEnv = out.includes(mark) ? { ...base, ...Object.fromEntries(pairs) } : base;
     }
-    const env = { ...await this.proxy(), ...this.shellEnv };
+    const mac = await this.proxy();
+    let own = this.shellEnv;
+    const told = proxyFromEnv(own);
+    // A proxy named in the terminal's settings can be out of date. The Mac's own one takes its place only if it works:
+    // going out without any proxy would be a surprise for somebody who set one up.
+    if (told && !await answers(told) && await answers(proxyFromEnv(mac))) own = Object.fromEntries(Object.entries(own).filter(([k]) => !PROXY.test(k)));
+    const env = { ...(told && own === this.shellEnv ? Object.fromEntries(Object.entries(mac).filter(([k]) => !PROXY.test(k))) : mac), ...own };
     // Apps opened from the Finder have no language set, which breaks everything but plain English text.
     if (!/utf-?8/i.test(env.LC_ALL ?? env.LC_CTYPE ?? env.LANG ?? '')) env.LANG = 'en_US.UTF-8';
     return env;

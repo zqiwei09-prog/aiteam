@@ -136,7 +136,10 @@ class Base extends EventEmitter {
       case 'policy.set': this.policy[data.kind] = data.mode; break;
       case 'brief.created': put(this.briefs, 'b', { status: 'open', lead: data.lead ?? by, agents: data.agents ?? [], flow: null, autoRuns: 0, budget: FREE_RUNS }); break;
       case 'brief.placed': this.briefs.get(data.id).order = data.order; break;
-      case 'brief.phase': patch(this.briefs, data.id, { ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)), ...(data.flow && { flowAt: at }) }); break;
+      case 'brief.phase': patch(this.briefs, data.id, { ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)), ...(data.flow && { flowAt: at }) });
+        // Whoever starts a workflow has seen its steps, and asks for them.
+        if (data.flow === 'running' && data.starter) for (const i of this.items.values()) if (i.brief === data.id && i.status !== 'done') i.asker = data.starter;
+        break;
       case 'brief.changed': patch(this.briefs, data.id, data); break;
       case 'item.added': put(this.items, 'i', { status: 'todo' }); break;
       case 'item.changed': patch(this.items, data.id, data); break;
@@ -415,7 +418,7 @@ class Base extends EventEmitter {
   addItem(by, { brief, text: words, owner }) {
     const b = this.brief(brief);
     const id = this.nextId('i');
-    this.commit('item.added', by, { id, brief: b.id, text: text(words, 'text', { max: 200 }), owner: this.assignee(owner) });
+    this.commit('item.added', by, { id, brief: b.id, text: text(words, 'text', { max: 200 }), owner: this.assignee(owner), asker: this.personOf(by) });
     return { id };
   }
 
@@ -435,6 +438,10 @@ class Base extends EventEmitter {
     if (owner !== undefined) next.owner = this.assignee(owner);
     else if (status === 'doing' && !item.owner) next.owner = by;
     if (words !== undefined) next.text = text(words, 'text', { max: 200 });
+    if (words !== undefined || owner !== undefined) {
+      if ([...this.jobs.values()].some((j) => j.item === id && ['asked', 'running'].includes(j.status))) throw new RuleError('This step has already been given out. Stop it first.', 409);
+      next.asker = this.personOf(by);
+    }
     this.commit('item.changed', by, next);
     this.advance(b.id);
     return undefined;

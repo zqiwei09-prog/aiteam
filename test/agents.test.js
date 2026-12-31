@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { AcpDriver, ClaudeDriver, CodexDriver } from '../app/drivers.js';
+import { AcpDriver, ClaudeDriver, CodexDriver, explain } from '../app/drivers.js';
 import { Runner, nextTime } from '../app/runner.js';
 import { Setup } from '../app/setup.js';
 import { Store } from '../src/store.js';
@@ -34,6 +35,70 @@ test('and Codex as its sandbox', async () => {
   assert.equal(free.config.model_reasoning_effort, 'high');
   assert.deepEqual(Object.keys(free.config.mcp_servers), ['aiteam', 'exa', 'local']);
   assert.equal((await start({ mode: 'ask' })).approvalPolicy, 'untrusted');
+});
+
+test('Codex answers with another model when the account may not use the first', async () => {
+  const refusal = (m) => JSON.stringify({ type: 'error', status: 400, error: { type: 'invalid_request_error', message: `The '${m}' model is not supported when using Codex with a ChatGPT account.`, code: 'model_not_found', subreason: 'model_not_in_accessible_catalog' } });
+  const list = ['new', 'middle', 'old'].map((model) => ({ model, supportedReasoningEfforts: [{ reasoningEffort: 'low' }], defaultReasoningEffort: 'low' }));
+  /** Plays Codex for an account that may only use the models in `may`. */
+  const codex = async (may, options = {}) => {
+    const d = new CodexDriver({ cwd: '/w', introduction: 'i', mcp: { url: 'u', token: 't' }, effort: 'xhigh', ...options });
+    const turns = [], heard = [];
+    for (const name of ['model', 'refused', 'step', 'done', 'problem']) d.on(name, (e) => heard.push([name, e]));
+    let now = options.model ?? 'new';
+    d.run = () => { d.program = { write() {}, settle: () => false, call: async (method, params) => {
+      if (method === 'thread/start') return { thread: { id: 't1' }, model: now };
+      if (method === 'model/list') return { data: list };
+      if (method !== 'turn/start') return {};
+      now = params.model ?? now;
+      turns.push([now, params.effort, params.input[0].text]);
+      const turn = may.includes(now) ? { id: 'x', status: 'completed' } : { id: 'x', status: 'failed', error: { message: refusal(now) } };
+      setImmediate(() => d.hear({ method: 'turn/completed', params: { threadId: 't1', turn } }));
+      return { turn };
+    } }; };
+    await d.start();
+    const over = new Promise((resolve) => { d.on('done', resolve); d.on('problem', resolve); });
+    d.send('hello');
+    await over;
+    return { turns, heard, last: heard.at(-1) };
+  };
+  const swap = await codex(['old']);
+  assert.deepEqual(swap.turns, [['new', undefined, 'hello'], ['middle', 'low', 'hello'], ['old', 'low', 'hello']], 'the same message, with a level the model knows');
+  assert.equal(swap.last[0], 'done');
+  assert.deepEqual(swap.heard.filter(([n]) => n === 'refused').map(([, e]) => e.model), ['new', 'middle']);
+  assert.equal(swap.heard.findLast(([n]) => n === 'model')[1].name, 'old', 'the window shows who really answers');
+  assert.match(swap.heard.find(([n]) => n === 'step')[1].title, /^Your account cannot use new, so middle answers$/);
+
+  assert.deepEqual((await codex(['old'], { avoid: ['new', 'middle'] })).turns.map(([m]) => m), ['old'], 'next time it starts with one that works');
+  assert.deepEqual((await codex(['new'], { avoid: ['new'], model: 'new' })).turns.map(([m]) => m), ['new'], 'what a person chose is tried again');
+  const none = await codex([]);
+  assert.deepEqual([none.last[0], none.last[1].text, none.last[1].signIn], ['problem', 'The \'old\' model is not supported when using Codex with a ChatGPT account.', false], 'plain words, never the raw answer');
+});
+
+test('without a connection, the message says what to do', () => {
+  const said = 'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)';
+  assert.match(explain(said, { HTTPS_PROXY: 'http://127.0.0.1:7897' }), /through the proxy 127\.0\.0\.1:7897\. Open your proxy app/);
+  assert.match(explain(said, {}), /Check the internet connection/);
+  assert.equal(explain('Something else'), 'Something else');
+  const d = new ClaudeDriver({ cwd: '/w', env: {} });
+  let got;
+  d.on('problem', (e) => { got = e; });
+  d.hear({ type: 'result', is_error: true, result: said });
+  assert.equal(got.signIn, false);
+});
+
+test('an outdated proxy in the terminal’s settings gives way to the one of the Mac, but only if that works', async (t) => {
+  const open = () => new Promise((resolve) => { const s = net.createServer((x) => x.destroy()).listen(0, '127.0.0.1', () => { t.after(() => s.close()); resolve(`http://127.0.0.1:${s.address().port}`); }); });
+  const closed = async () => { const s = net.createServer(); await new Promise((r) => { s.listen(0, '127.0.0.1', r); }); const { port } = s.address(); await new Promise((r) => { s.close(r); }); return `http://127.0.0.1:${port}`; };
+  const env = async (own, mac) => { const s = new Setup({ proxy: async () => (mac ? { HTTPS_PROXY: mac, https_proxy: mac, NO_PROXY: 'localhost' } : {}) }); s.shellEnv = { LANG: 'en_US.UTF-8', ...own }; return s.env(); };
+  const [a, b, dead] = [await open(), await open(), await closed()];
+  const moved = await env({ https_proxy: dead, ALL_PROXY: dead }, b);
+  assert.deepEqual([moved.HTTPS_PROXY, moved.https_proxy, moved.ALL_PROXY, moved.NO_PROXY], [b, b, undefined, 'localhost']);
+  const kept = await env({ https_proxy: a }, b);
+  assert.deepEqual([kept.HTTPS_PROXY, kept.https_proxy], [undefined, a], 'one that works is never mixed with another');
+  assert.equal((await env({ https_proxy: dead }, null)).https_proxy, dead, 'never out without a proxy behind the person’s back');
+  assert.equal((await env({ https_proxy: 'http://proxy.office:8080' }, b)).https_proxy, 'http://proxy.office:8080');
+  assert.equal((await env({}, b)).HTTPS_PROXY, b);
 });
 
 test('every other agent is answered by the same rules, and a link does not lead out of a folder', () => {

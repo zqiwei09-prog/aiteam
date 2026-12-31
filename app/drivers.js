@@ -16,10 +16,24 @@ import { pathToFileURL } from 'node:url';
 import { TOOLS } from '../src/mcp.js';
 
 const SIGN_IN = /not logged in|log ?in|authenticat|sign ?in|unauthorized|api key|\b401\b|credential/i;
+const NO_MODEL = /model_not_found|model_not_in_accessible_catalog|model\b.*\b(?:is not supported when using|does not exist or you do not have access)/i;
+const NO_LINE = /ECONNREFUSED|ConnectionRefused|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ECONNRESET|ERR_PROXY/i;
 const short = (s, n = 160) => { const one = String(s ?? '').replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n)}…` : one; };
 
 /** Where a path really leads, also when the file is not there yet. A link inside a folder must not open the way out of it. */
 const real = (at) => { try { return fs.realpathSync(at); } catch { const up = path.dirname(at); return up === at ? at : path.join(real(up), path.basename(at)); } };
+
+/** Turns what a program reports into something a person can act on. `env` is what the program was started with. */
+export function explain(message, env = {}) {
+  let text = String(message ?? '').trim();
+  // Some programs pass on the answer of their service as it came.
+  try { const e = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); const inner = e.error?.message ?? e.message ?? e.detail; if (typeof inner === 'string' && inner) text = inner; } catch { /* plain words */ }
+  const cause = NO_LINE.exec(message ?? '')?.[0];
+  if (!cause) return text;
+  const at = env.HTTPS_PROXY ?? env.https_proxy ?? env.ALL_PROXY ?? env.all_proxy;
+  return at && URL.canParse(at) ? `The agent cannot reach its service through the proxy ${new URL(at).host}. Open your proxy app, check that it is connected, then try again. (${cause})`
+    : `The agent cannot reach its service. Check the internet connection, and open your proxy app if you need one, then try again. (${cause})`;
+}
 
 /** A program that reads and writes one JSON message per line. */
 class Program extends EventEmitter {
@@ -94,7 +108,7 @@ class Driver extends EventEmitter {
     this.program.on('end', (reason) => { this.asks.clear(); this.emit('end', reason); });
   }
   get running() { return Boolean(this.program && !this.program.ended); }
-  fail(message) { this.emit('problem', { text: short(message, 500) || 'The agent stopped without saying why.', signIn: SIGN_IN.test(message ?? '') }); }
+  fail(message) { this.emit('problem', { text: short(explain(message, this.env), 500) || 'The agent stopped without saying why.', signIn: SIGN_IN.test(message ?? '') && !NO_LINE.test(message ?? '') }); }
   tellModel(name) { if (typeof name === 'string' && name) this.emit('model', { name }); }
   close() { this.program?.kill(); }
 }
@@ -180,11 +194,36 @@ export class CodexDriver extends Driver {
         mcp_servers: { aiteam: { url: this.mcp.url, bearer_token_env_var: 'AITEAM_TOKEN' }, ...Object.fromEntries(this.plugins.map((p) => [p.name, p.url ? { url: p.url, http_headers: p.headers ?? {} } : { command: p.command, args: p.args ?? [], env: p.env ?? {} }])) } } };
     const { thread, model } = this.resume ? await this.program.call('thread/resume', { threadId: this.resume, ...options }) : await this.program.call('thread/start', options);
     this.thread = thread.id;
+    this.answers = model;
     this.emit('session', { id: thread.id });
-    this.tellModel(model);
+    // Codex begins with its newest model, also for accounts that may not use it yet. What a person chose is always tried.
+    if (!this.model && this.avoid?.includes(model)) await this.another();
+    this.tellModel(this.answers);
   }
-  send(text) {
-    this.program.call('turn/start', { threadId: this.thread, input: [{ type: 'text', text, text_elements: [] }] }).then((r) => { this.turn = r.turn.id; }, (err) => this.fail(err.message));
+  send(text) { this.said = text; this.refused = new Set(); this.begin(); }
+  begin() {
+    this.program.call('turn/start', { threadId: this.thread, input: [{ type: 'text', text: this.said, text_elements: [] }], ...this.instead }).then((r) => { this.turn = r.turn.id; }, (err) => this.failed(err.message));
+  }
+  /** Picks the next model that has not been refused. Returns false when there is none left. */
+  async another() {
+    const { data } = await this.program.call('model/list', {});
+    const next = data.find((m) => !m.hidden && m.model !== this.answers && !this.refused?.has(m.model) && !this.avoid?.includes(m.model));
+    if (!next) return false;
+    const levels = next.supportedReasoningEfforts?.map((e) => e.reasoningEffort) ?? [];
+    this.answers = next.model;
+    this.instead = { model: next.model, effort: levels.includes(this.effort) ? this.effort : next.defaultReasoningEffort };
+    return true;
+  }
+  /** An account that may not use a model gets the next one, instead of a message about something nobody chose. */
+  async failed(message) {
+    if (!NO_MODEL.test(message ?? '') || !this.refused) { this.fail(message); return; }
+    const before = this.answers;
+    this.refused.add(before);
+    this.emit('refused', { model: before });
+    if (!await this.another().catch(() => false)) { this.fail(message); return; }
+    this.emit('step', { id: `model-${before}`, kind: 'other', status: 'done', title: `Your account cannot use ${before}, so ${this.answers} answers` });
+    this.tellModel(this.answers);
+    this.begin();
   }
   hear(m) {
     if (this.program.settle(m)) return;
@@ -200,7 +239,7 @@ export class CodexDriver extends Driver {
       const step = describeCodex(item, this.cwd);
       if (step) this.emit('step', { id: item.id, status: !over ? 'working' : ['failed', 'declined'].includes(item.status) ? 'failed' : 'done', ...step });
     }
-    if (m.method === 'turn/completed') { if (p.turn.status === 'failed') this.fail(p.turn.error?.message); else this.emit('done', {}); }
+    if (m.method === 'turn/completed') { if (p.turn.status === 'failed') this.failed(p.turn.error?.message); else this.emit('done', {}); }
   }
   request({ id, method, params }) {
     const reply = (result) => this.program.write({ jsonrpc: '2.0', id, result });

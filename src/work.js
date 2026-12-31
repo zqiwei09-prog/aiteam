@@ -149,19 +149,25 @@ export const Work = (Base) => class extends Base {
       const who = s.who ?? s.owner;
       return { id: old.some((i) => i.id === s.id) ? s.id : null, text: text(s.title ?? s.text, `title of step ${n + 1}`, { max: 200 }), how: text(s.how, `how of step ${n + 1}`, { max: 2000, required: false }), kind, after, owner: human ? this.assignee(who) : this.someone(who) };
     });
+    const asker = this.personOf(by);
     const keep = new Set(rows.map((r) => r.id));
     for (const i of old) if (!keep.has(i.id) && !['done', 'doing'].includes(i.status)) this.commit('item.removed', by, { id: i.id });
     const ids = [];
     for (const { id, after, ...row } of rows) {
       const waits = after.map((k) => ids[k - 1]);
       if (id && ['done', 'doing'].includes(this.items.get(id).status)) { ids.push(id); continue; }
-      if (id) this.commit('item.changed', by, { id, brief: b.id, ...row, after: waits });
+      if (id) {
+        const i = this.items.get(id);
+        // Whoever changes what a step says or who does it is the one who asks for it from then on.
+        const same = ['text', 'how', 'kind', 'owner'].every((k) => (i[k] ?? '') === (row[k] ?? ''));
+        this.commit('item.changed', by, { id, brief: b.id, ...row, after: waits, ...(!same && { asker }) });
+      }
       const at = id ?? this.nextId('i');
-      if (!id) this.commit('item.added', by, { id: at, brief: b.id, ...row, after: waits });
+      if (!id) this.commit('item.added', by, { id: at, brief: b.id, ...row, after: waits, asker });
       ids.push(at);
     }
     const free = !human && b.autonomy === 'free';
-    if (!human || !b.flow) this.commit('brief.phase', by, { id: b.id, flow: free ? 'running' : 'draft', planner: human ? undefined : by });
+    if (!human || !b.flow) this.commit('brief.phase', by, { id: b.id, flow: free ? 'running' : 'draft', planner: human ? undefined : by, starter: free ? asker : undefined });
     this.advance(b.id);
     return { steps: ids.map((id, n) => ({ step: n + 1, id })), status: b.flow, note: !human && !free ? 'A person looks at the plan and starts it. You are done for now.' : undefined };
   }
@@ -174,14 +180,18 @@ export const Work = (Base) => class extends Base {
     this.advance(b.id);
   }
 
-  /** Starts everything whose turn has come. Called after every change that could make it so. */
+  /**
+   * Starts everything whose turn has come. Called after every change that could make it so. A step is asked for by the
+   * person who started the workflow with it, or who changed it since. It must never pass for a request of somebody else:
+   * a person's own requests start their agents without a question.
+   */
   advance(id) {
     const b = this.briefs.get(id);
     if (b.flow !== 'running' || b.status === 'done') return;
     for (const i of this.steps(id)) {
       if (b.flow !== 'running' || !this.stepReady(i) || !String(i.owner).includes('/')) continue; // people start their own steps
       this.commit('item.changed', 'system', { id: i.id, brief: id, status: 'doing', started: this.now(), problem: null });
-      try { this.request(b.starter ?? b.lead, { brief: id, worker: i.owner, text: i.text, item: i.id }); } catch (err) {
+      try { this.request(i.asker ?? this.personOf(i.by) ?? b.by, { brief: id, worker: i.owner, text: i.text, item: i.id }); } catch (err) {
         if (!(err instanceof RuleError)) throw err;
         if (b.reason === 'limit') this.commit('item.changed', 'system', { id: i.id, brief: id, status: 'todo' }); else this.block(i.id, err.message);
       }
@@ -244,7 +254,7 @@ export const Work = (Base) => class extends Base {
   retryStep(member, { id, owner }) {
     const i = this.find(this.items, id, 'step');
     if (i.status === 'done') throw new RuleError('This step is already done.', 409);
-    this.commit('item.changed', member, { id, brief: this.brief(i.brief).id, status: 'todo', problem: null, rounds: 0, ...(owner !== undefined && { owner: this.assignee(owner) }) });
+    this.commit('item.changed', member, { id, brief: this.brief(i.brief).id, status: 'todo', problem: null, rounds: 0, asker: member, ...(owner !== undefined && { owner: this.assignee(owner) }) });
     const b = this.briefs.get(i.brief);
     if (b.flow === 'paused') this.runFlow(member, { id: b.id, on: true }); else this.advance(i.brief);
   }

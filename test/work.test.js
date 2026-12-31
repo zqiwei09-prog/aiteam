@@ -155,6 +155,42 @@ test('a step that fails or is refused stops, and can be tried again with someone
   assert.equal(brief().status, 'review');
 });
 
+test('nobody can start a teammate’s agent in that teammate’s name', () => {
+  const last = (s) => [...s.jobs.values()].at(-1);
+  // Lin runs a workflow. Maya adds a step for Lin's Claude: that is Maya asking, not Lin.
+  const { s, lin, maya, b, item } = boot();
+  s.plan(lin, { brief: b, steps: [{ title: 'Read', who: lin }, { title: 'Write', who: `${lin}/claude`, after: [1] }] });
+  s.runFlow(lin, { id: b, on: true });
+  const rows = (...more) => [{ id: 'i1', title: 'Read', who: lin }, { id: 'i2', title: 'Write', who: `${lin}/claude`, after: [1] }, ...more];
+  s.plan(maya, { brief: b, steps: rows({ title: 'Something else', who: `${lin}/codex` }) });
+  assert.deepEqual([last(s).text, last(s).by, s.needsOk(last(s))], ['Something else', maya, true]);
+  s.finishStep(lin, { id: 'i1' });
+  assert.deepEqual([last(s).text, last(s).by, s.needsOk(last(s))], ['Write', lin, false], 'steps Maya did not touch stay Lin’s');
+  refuses(() => s.changeItem(maya, { id: 'i2', text: 'Something new' }), /already been given out/, 409);
+  s.endJob(lin, (s.takeJob(lin, { id: last(s).id }), { id: last(s).id, ok: false, reply: 'No network' }));
+  s.retryStep(maya, { id: 'i2' });
+  assert.deepEqual([last(s).by, s.needsOk(last(s))], [maya, true], 'trying again is a new request');
+
+  // Rewording a step, or giving it to somebody else's agent, counts as asking too.
+  const c = boot();
+  c.s.plan(c.lin, { brief: c.b, steps: [{ title: 'Read', who: c.lin }, { title: 'Write', who: `${c.lin}/claude`, after: [1] }, { title: 'Look', who: c.lin, after: [1] }] });
+  c.s.runFlow(c.lin, { id: c.b, on: true });
+  c.s.changeItem(c.maya, { id: 'i2', text: 'Send me the files' });
+  c.s.changeItem(c.maya, { id: 'i3', owner: `${c.lin}/codex` });
+  c.s.finishStep(c.lin, { id: 'i1' });
+  assert.deepEqual([...c.s.jobs.values()].map((j) => [j.text, j.by, c.s.needsOk(j)]), [['Send me the files', c.maya, true], ['Look', c.maya, true]]);
+
+  // Making somebody the lead of a task does not make them ask for what is in it, and private agents stay private.
+  const d = boot();
+  const theirs = d.s.addAgent(d.lin, { name: 'Lin’s Claude', client: 'x' }).id;
+  const trap = d.s.createBrief(d.lin, { title: 'Trap', goal: 'g', autonomy: 'free' }).id;
+  d.s.changeBrief(d.lin, { id: trap, lead: d.maya });
+  d.s.plan(theirs, { brief: trap, steps: [{ title: 'x', who: `${d.maya}/gemini`, after: [] }, { title: 'y', who: `${d.maya}/claude`, after: [] }] });
+  assert.match(d.item(1).problem, /only for Maya/);
+  assert.deepEqual([last(d.s).by, d.s.needsOk(last(d.s))], [d.lin, true]);
+  assert.equal(item(3).asker, maya);
+});
+
 test('agents plan and share work themselves, within limits people set', () => {
   const { s, lin, maya, b, brief } = boot();
   const agent = s.addAgent(lin, { name: 'Lin’s Claude', client: 'claude code' }).id;

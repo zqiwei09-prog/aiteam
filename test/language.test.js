@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { getLanguage, localized, missed, sentences, setLanguage, t, tError } from '../public/i18n.js';
 import { ZH, ZH_MESSAGES } from '../public/zh.js';
+import { explain } from '../app/drivers.js';
 import { NO_ANSWER, NO_WAY } from '../src/net.js';
 import { isProse, keyOf, scan } from './words.mjs';
 
@@ -68,6 +69,8 @@ test('values may change places, and what people wrote is never translated', () =
     const button = (word) => tag`<button title="Save">${word}</button>`;
     assert.equal(button('Save'), '<button title="保存">Save</button>');
     assert.equal(tError('Only Lin, who leads this task, can hand it over.'), '只有负责人Lin可以移交这个任务。');
+    for (const env of [{}, { HTTPS_PROXY: 'http://127.0.0.1:7897' }]) assert.match(tError(explain('ECONNREFUSED', env)), /代理软件/);
+    assert.equal(tError('Your account cannot use gpt-6.3-astra, so gpt-6.2-sol answers'), '你的账号还不能使用 gpt-6.3-astra，已改用 gpt-6.2-sol 回答');
     assert.equal(tError('An unknown message'), 'An unknown message');
     assert.deepEqual(missed(), []);
     t('A sentence nobody translated');
