@@ -2,6 +2,12 @@ AIteam for Mac, an early prototype. Needs macOS 13 (Ventura) or later.
 
 > **中文：** 界面支持中英文切换，新增 DeepSeek、团队资料库（知识库、技能、插件）、语音输入和全新的看板。Apple 芯片请下载 `arm64.dmg`，Intel 芯片请下载 `x64.dmg`。说明见 [README.zh-CN](https://github.com/zqiwei09-prog/aiteam/blob/main/README.zh-CN.md)。
 
+**New in 0.6.3: your agents work only for you, and you see what they use.** Nobody on the team can start an agent that runs on your own account any more, so nobody uses up your plan. An agent that runs on an API key can be made a team agent, which everyone may give work to. **If you had opened an agent to the team, it is private again unless it runs on an API key.** Settings show what each agent has used, and for Claude and Codex how much of your plan; only you see it. Everyone on the team should update.
+
+**Fixed in 0.6.3:** Codex answers with another model when your account cannot use its newest one. A connection problem says what to do. "Always allow" covers the same folder, website or command, not everything. Three rare problems that could stop the server, damage the team's log or replace an agent are gone.
+
+> **0.6.3 中文：** 自己的智能体只为自己工作，团队里其他人不能再启动它，也就不会用掉你的用量。用 API key 运行的智能体可以设为“团队智能体”，每个人都能派任务。**以前向团队开放、但用的是个人账号的智能体，会自动变回仅自己使用。** 设置里可以看到每个智能体的用量，Claude 和 Codex 还会显示套餐已用百分比，只有你自己看得到。Codex 的新模型不能用时会自动换一个，连不上网时会说明怎么处理。请全队都更新到这个版本。
+
 **New in 0.6.2: joining a team works from more networks.** Computers in the same network now find each other directly, without the internet. Where only a proxy gets out, as in many offices, AIteam uses the proxy of your Mac. When joining fails, AIteam says whether your network or the other computer is the reason. Both sides need this version, and a new invitation works best.
 
 > **0.6.2 中文：** 更容易加入团队。同一个 Wi-Fi 下直接互连；只能用代理上网的网络会自动走系统代理；失败时会说明是网络问题还是对方电脑没开。两边都要更新到这个版本，并重新发一次邀请。
@@ -15,7 +21,7 @@ AIteam for Mac, an early prototype. Needs macOS 13 (Ventura) or later.
 - **More control for each conversation:** the model, how hard it thinks, what it may change, more folders, and requests that repeat.
 - **A new board:** drag cards, undo, filter, select several, and switch between board, list and timeline.
 
-**New since 0.2:** talk to agents in plain language inside AIteam, use teammates' agents with their consent, hand tasks over with all files and history, and build workflows that run over several people's computers.
+**New since 0.2:** talk to agents in plain language inside AIteam, hand tasks over with all files and history, and build workflows that run over several people's computers.
 
 **Fixed:** a form could lose what you typed when news from the team arrived.
 
