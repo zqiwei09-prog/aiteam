@@ -90,10 +90,12 @@ try {
     await one.run('document.querySelector(".trouble .text-button").click()');
     await until('the end of the download', async () => { const words = await one.run('return document.querySelector(".trouble")?.innerText ?? ""'); if (words && !/%/.test(words) && !/MB/.test(words)) throw Object.assign(new Error(words), { stop: true }); return one.run('return Boolean(document.querySelector(".voice-dot"))'); }, 600_000);
     ok('the speech recognition is downloaded once');
-    const heard = await until('the spoken words', async () => { const text = await one.run('return document.querySelector("textarea[name=message]").value'); return /9点至下午5点/.test(text) && text; }, 60_000);
+    await until('the spoken words', async () => { const text = await one.run('return document.querySelector("textarea[name=message]").value'); return /9点至下午5点/.test(text) && text; }, 60_000);
     await one.shot('6-speaking');
     await one.run('document.querySelector(".writer-bar .button").click()');
     await until('the end of listening', () => one.run('return !document.querySelector(".voice-dot")'));
+    const heard = await one.run('return document.querySelector("textarea[name=message]").value'); // the words before the end are a draft
+    if (!/^开.时间早上9点至下午5点/.test(heard)) throw new Error(`The spoken words were written as: ${heard}`);
     ok(`it writes down what is said: ${heard}`);
   }
 

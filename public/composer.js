@@ -112,7 +112,7 @@ const TROUBLE = {
 
 /** Sends the sound of the microphone to the app, and returns how to switch it off again. */
 async function openMicrophone() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: false } }); // cleaning the sound costs parts of words
   const sound = new AudioContext({ sampleRate: 16_000 });
   const off = () => { for (const x of stream.getTracks()) x.stop(); sound.close().catch(() => {}); };
   try {
