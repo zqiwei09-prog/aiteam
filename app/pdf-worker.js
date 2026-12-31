@@ -26,7 +26,8 @@ export function lines(items) {
 
 if (process.argv[2] && import.meta.filename === fs.realpathSync(process.argv[1])) {
   for (const x of ['log', 'warn', 'info']) console[x] = () => {}; // the answer is all that may appear there
-  const { getDocument, VerbosityLevel } = await import('pdfjs-dist/legacy/build/pdf.min.mjs');
+  const { getDocument, GlobalWorkerOptions, VerbosityLevel } = await import('pdfjs-dist/legacy/build/pdf.min.mjs');
+  GlobalWorkerOptions.workerSrc = import.meta.resolve('pdfjs-dist/legacy/build/pdf.worker.min.mjs'); // the installer leaves the long version out
   const home = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
   const folder = (name) => `${path.join(home, name).replaceAll('\\', '/')}/`;
   const doc = await getDocument({ data: new Uint8Array(fs.readFileSync(process.argv[2])), cMapUrl: folder('cmaps'), cMapPacked: true, standardFontDataUrl: folder('standard_fonts'), isEvalSupported: false, useSystemFonts: false, disableFontFace: true, verbosity: VerbosityLevel.ERRORS }).promise;

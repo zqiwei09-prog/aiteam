@@ -25,11 +25,10 @@ jobs:
       - run: npm ci
       - run: node native/build.mjs
       - run: npm test
-      - name: Try the app
+      - name: Pack the app and try it out
         run: |
-          node node_modules/electron/install.js
-          chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper
-          node .github/smoke.mjs node_modules/electron/dist/Electron.app/Contents/MacOS/Electron .
+          npx electron-builder --mac dir --arm64 --publish never
+          node .github/smoke.mjs dist/mac-arm64/AIteam.app/Contents/MacOS/AIteam
       - uses: actions/upload-artifact@v4
         if: always()
         with:
